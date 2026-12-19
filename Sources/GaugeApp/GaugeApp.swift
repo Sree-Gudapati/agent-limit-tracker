@@ -53,10 +53,85 @@ private struct PanelContainerView: View {
                 openSettings()
             }
         )
-        .onAppear {
-            Task {
-                await coordinator.refreshIfStale(olderThan: 60)
+        .background(
+            WindowKeyObserver {
+                Task {
+                    await coordinator.refreshIfStale(olderThan: 60)
+                }
             }
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        )
+    }
+}
+
+/// Observes `NSWindow.didBecomeKeyNotification` on its enclosing window so `MenuBarExtra(.window)`
+/// triggers callbacks on every reopen even when SwiftUI retains the hosting view across closes.
+private struct WindowKeyObserver: NSViewRepresentable {
+    let onBecomeKey: () -> Void
+
+    func makeNSView(context: Context) -> ObserverView {
+        ObserverView(onBecomeKey: onBecomeKey)
+    }
+
+    func updateNSView(_ nsView: ObserverView, context: Context) {
+        nsView.onBecomeKey = onBecomeKey
+    }
+
+    final class ObserverView: NSView {
+        var onBecomeKey: () -> Void
+        private weak var observedWindow: NSWindow?
+
+        init(onBecomeKey: @escaping () -> Void) {
+            self.onBecomeKey = onBecomeKey
+            super.init(frame: .zero)
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) {
+            fatalError("init(coder:) is not supported")
+        }
+
+        deinit {
+            NotificationCenter.default.removeObserver(
+                self,
+                name: NSWindow.didBecomeKeyNotification,
+                object: nil
+            )
+        }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+
+            guard window !== observedWindow else { return }
+
+            if let observedWindow {
+                NotificationCenter.default.removeObserver(
+                    self,
+                    name: NSWindow.didBecomeKeyNotification,
+                    object: observedWindow
+                )
+            }
+
+            observedWindow = window
+
+            guard let window else { return }
+
+            NotificationCenter.default.addObserver(
+                self,
+                selector: #selector(windowDidBecomeKey),
+                name: NSWindow.didBecomeKeyNotification,
+                object: window
+            )
+
+            // Handle the case where the view attaches after the window already became key.
+            if window.isKeyWindow {
+                onBecomeKey()
+            }
+        }
+
+        @objc private func windowDidBecomeKey() {
+            onBecomeKey()
         }
     }
 }
@@ -246,8 +321,12 @@ private enum NotificationManager {
         guard isSupported else { return }
         guard !defaults.bool(forKey: DefaultsKey.hasRequestedNotificationAuth) else { return }
 
-        defaults.set(true, forKey: DefaultsKey.hasRequestedNotificationAuth)
-        _ = try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])
+        do {
+            _ = try await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])
+            defaults.set(true, forKey: DefaultsKey.hasRequestedNotificationAuth)
+        } catch {
+            // Leave the flag false so a transient failure retries on the next launch.
+        }
     }
 
     static func deliver(_ notifications: [PendingNotification]) async {
