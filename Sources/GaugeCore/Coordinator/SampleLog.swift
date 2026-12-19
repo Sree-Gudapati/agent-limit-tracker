@@ -47,6 +47,9 @@ public struct SampleLog: Sendable {
         let cutoffTime = now.addingTimeInterval(-retention)
         allSamples.removeAll { $0.timestamp < cutoffTime }
 
+        // Ensure cache directory exists before writing
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+
         // Write back to file
         let encoder = JSONEncoder()
         let data = try encoder.encode(allSamples)
@@ -66,7 +69,7 @@ public struct SampleLog: Sendable {
             let decoder = JSONDecoder()
             return try decoder.decode([Sample].self, from: data)
         } catch {
-            // Return empty array on any decode error
+            // Return empty array on any read or decode error
             return []
         }
     }

@@ -69,7 +69,7 @@ import Foundation
     try log.append([keptSample], now: sixDaysOld)
     try log.append([recentSample], now: recent)
 
-    // Now prune by appending with current time
+    // Append again with current time (pruning already occurred when recentSample was appended at baseTime)
     try log.append([], now: baseTime)
 
     let loaded = log.load()
@@ -93,4 +93,25 @@ import Foundation
     let loaded = log.load()
 
     #expect(loaded.isEmpty)
+}
+
+@Test func appendCreatesDirectoryIfMissing() throws {
+    let baseTempDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let nestedDir = baseTempDir.appendingPathComponent("nested/cache")
+    defer { try? FileManager.default.removeItem(at: baseTempDir) }
+
+    // Do not pre-create baseTempDir or nestedDir
+    let log = SampleLog(directory: nestedDir)
+    let now = Date(timeIntervalSince1970: 1_700_000_000)
+    let sample = Sample(
+        timestamp: now,
+        providerID: "claude",
+        bucketID: "session",
+        remainingFraction: 0.8
+    )
+
+    try log.append([sample], now: now)
+
+    let loaded = log.load()
+    #expect(loaded == [sample])
 }
