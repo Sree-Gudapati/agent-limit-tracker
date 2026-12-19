@@ -91,7 +91,7 @@ private func makeUsage(
         cache: UsageCache(directory: dir),
         sampleLog: SampleLog(directory: dir),
         notifier: ThresholdNotifier(directory: dir),
-        deliver: { _ in },
+        deliver: { Set($0.map(\.key)) },
         now: { Date(timeIntervalSince1970: 1_700_000_000) }
     )
 
@@ -128,7 +128,7 @@ private func makeUsage(
         cache: cache,
         sampleLog: SampleLog(directory: dir),
         notifier: ThresholdNotifier(directory: dir),
-        deliver: { _ in },
+        deliver: { Set($0.map(\.key)) },
         now: { Date(timeIntervalSince1970: 1_700_000_000) }
     )
 
@@ -181,6 +181,7 @@ private func makeUsage(
         notifier: notifier,
         deliver: { notifications in
             delivered.mutate { $0.append(contentsOf: notifications) }
+            return Set(notifications.map(\.key))
         },
         now: { now }
     )
@@ -216,7 +217,7 @@ private func makeUsage(
         cache: UsageCache(directory: dir),
         sampleLog: SampleLog(directory: dir),
         notifier: ThresholdNotifier(directory: dir),
-        deliver: { _ in },
+        deliver: { Set($0.map(\.key)) },
         now: { now }
     )
 
@@ -274,7 +275,7 @@ private func makeUsage(
         cache: cache,
         sampleLog: sampleLog,
         notifier: ThresholdNotifier(directory: dir),
-        deliver: { _ in },
+        deliver: { Set($0.map(\.key)) },
         now: { now }
     )
 
@@ -322,7 +323,7 @@ private func makeUsage(
         cache: cache,
         sampleLog: SampleLog(directory: dir),
         notifier: ThresholdNotifier(directory: dir),
-        deliver: { _ in },
+        deliver: { Set($0.map(\.key)) },
         now: { now }
     )
 
@@ -370,6 +371,7 @@ private func makeUsage(
         notifier: notifier,
         deliver: { notifications in
             delivered.mutate { $0.append(contentsOf: notifications) }
+            return Set(notifications.map(\.key))
         },
         now: { now }
     )
@@ -411,7 +413,7 @@ private func makeUsage(
         cache: UsageCache(directory: dir),
         sampleLog: SampleLog(directory: dir),
         notifier: ThresholdNotifier(directory: dir),
-        deliver: { _ in },
+        deliver: { Set($0.map(\.key)) },
         now: { clock.get() }
     )
 
@@ -449,7 +451,7 @@ private func makeUsage(
         cache: UsageCache(directory: dir),
         sampleLog: SampleLog(directory: dir),
         notifier: ThresholdNotifier(directory: dir),
-        deliver: { _ in },
+        deliver: { Set($0.map(\.key)) },
         now: { clock.get() }
     )
 
@@ -505,6 +507,7 @@ private func makeUsage(
         deliver: { notifications in
             try? await Task.sleep(for: .milliseconds(50))
             delivered.mutate { $0.append(contentsOf: notifications) }
+            return Set(notifications.map(\.key))
         },
         now: { now }
     )
@@ -525,4 +528,70 @@ private func makeUsage(
     #expect(claudeFetches.get() == 2)
     #expect(agyFetches.get() == 2)
     #expect(delivered.get().count == 1)
+}
+
+@MainActor
+@Test func recordsOnlyDeliveredNotificationKeysAndRetriesUndelivered() async throws {
+    let dir = try makeTempDirectory()
+    defer { try? FileManager.default.removeItem(at: dir) }
+
+    let now = Date(timeIntervalSince1970: 1_700_000_000)
+    let resetAt = now.addingTimeInterval(3600)
+    let notifier = ThresholdNotifier(directory: dir)
+    let attempt = LockedBox<Int>(0)
+    let deliveredBatches = LockedBox<[[String]]>([])
+
+    let coordinator = UsageCoordinator(
+        adapters: [
+            StubAdapter(providerID: "claude", displayName: "Claude Code") {
+                makeUsage(
+                    providerID: "claude",
+                    buckets: [Bucket(id: "session", label: "Session", remainingFraction: 0.08, resetsAt: resetAt)],
+                    fetchedAt: now
+                )
+            },
+            StubAdapter(providerID: "antigravity", displayName: "Antigravity") {
+                makeUsage(
+                    providerID: "antigravity",
+                    buckets: [Bucket(id: "5h", label: "5 hours", remainingFraction: 0.05, resetsAt: resetAt)],
+                    fetchedAt: now
+                )
+            },
+        ],
+        cache: UsageCache(directory: dir),
+        sampleLog: SampleLog(directory: dir),
+        notifier: notifier,
+        deliver: { notifications in
+            let currentAttempt = attempt.get()
+            attempt.set(currentAttempt + 1)
+
+            // First attempt simulates unauthorized (.notDetermined): nothing delivered.
+            if currentAttempt == 0 {
+                return []
+            }
+
+            // Second attempt delivers only claude; antigravity fails to deliver.
+            if currentAttempt == 1 {
+                let subset = notifications.filter { $0.key.providerID == "claude" }
+                deliveredBatches.mutate { $0.append(subset.map(\.key.providerID)) }
+                return Set(subset.map(\.key))
+            }
+
+            // Third attempt delivers whatever remains (only antigravity should be pending).
+            deliveredBatches.mutate { $0.append(notifications.map(\.key.providerID)) }
+            return Set(notifications.map(\.key))
+        },
+        now: { now }
+    )
+
+    await coordinator.refresh()
+    #expect(notifier.loadFired().isEmpty)
+
+    await coordinator.refresh()
+    #expect(notifier.loadFired().count == 1)
+    #expect(notifier.loadFired().first?.providerID == "claude")
+
+    await coordinator.refresh()
+    #expect(notifier.loadFired().count == 2)
+    #expect(deliveredBatches.get() == [["claude"], ["antigravity"]])
 }

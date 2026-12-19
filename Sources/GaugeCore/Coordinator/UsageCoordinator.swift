@@ -18,7 +18,7 @@ public final class UsageCoordinator: ObservableObject {
     private let cache: UsageCache
     private let sampleLog: SampleLog
     private let notifier: ThresholdNotifier
-    private let deliver: @Sendable ([PendingNotification]) async -> Void
+    private let deliver: @Sendable ([PendingNotification]) async -> Set<NotificationKey>
     private let now: @Sendable () -> Date
     private var inFlightRefresh: Task<Void, Never>?
 
@@ -27,7 +27,7 @@ public final class UsageCoordinator: ObservableObject {
         cache: UsageCache,
         sampleLog: SampleLog,
         notifier: ThresholdNotifier,
-        deliver: @escaping @Sendable ([PendingNotification]) async -> Void,
+        deliver: @escaping @Sendable ([PendingNotification]) async -> Set<NotificationKey>,
         now: @escaping @Sendable () -> Date = Date.init
     ) {
         self.adapters = adapters
@@ -136,8 +136,11 @@ public final class UsageCoordinator: ObservableObject {
             now: timestamp
         )
         if !pending.isEmpty {
-            await deliver(pending)
-            try? notifier.recordFired(pending.map(\.key), now: timestamp)
+            let deliveredKeys = await deliver(pending)
+            let recordedKeys = pending.map(\.key).filter { deliveredKeys.contains($0) }
+            if !recordedKeys.isEmpty {
+                try? notifier.recordFired(recordedKeys, now: timestamp)
+            }
         }
     }
 

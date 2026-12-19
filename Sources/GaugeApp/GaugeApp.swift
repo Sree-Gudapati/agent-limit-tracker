@@ -329,18 +329,19 @@ private enum NotificationManager {
         }
     }
 
-    static func deliver(_ notifications: [PendingNotification]) async {
-        guard !notifications.isEmpty, isSupported else { return }
+    static func deliver(_ notifications: [PendingNotification]) async -> Set<NotificationKey> {
+        guard !notifications.isEmpty, isSupported else { return [] }
 
         let center = UNUserNotificationCenter.current()
         let settings = await center.notificationSettings()
         guard settings.authorizationStatus == .authorized
             || settings.authorizationStatus == .provisional else {
-            // Notifications denied or not yet granted — drop silently.
-            // Future task: surface this disabled state in SettingsView.
-            return
+            // Notifications denied or not yet granted — report none delivered so
+            // UsageCoordinator retries on a subsequent refresh once authorized.
+            return []
         }
 
+        var delivered: Set<NotificationKey> = []
         for notification in notifications {
             let content = UNMutableNotificationContent()
             content.title = notification.title
@@ -352,8 +353,14 @@ private enum NotificationManager {
                 content: content,
                 trigger: nil
             )
-            try? await center.add(request)
+            do {
+                try await center.add(request)
+                delivered.insert(notification.key)
+            } catch {
+                // Leave undelivered so a subsequent refresh can retry.
+            }
         }
+        return delivered
     }
 
     private static func identifier(for key: NotificationKey) -> String {
