@@ -91,7 +91,7 @@ private func makeUsage(
         cache: UsageCache(directory: dir),
         sampleLog: SampleLog(directory: dir),
         notifier: ThresholdNotifier(directory: dir),
-        deliver: { _ in },
+        deliver: { Set($0.map(\.key)) },
         now: { Date(timeIntervalSince1970: 1_700_000_000) }
     )
 
@@ -128,7 +128,7 @@ private func makeUsage(
         cache: cache,
         sampleLog: SampleLog(directory: dir),
         notifier: ThresholdNotifier(directory: dir),
-        deliver: { _ in },
+        deliver: { Set($0.map(\.key)) },
         now: { Date(timeIntervalSince1970: 1_700_000_000) }
     )
 
@@ -181,6 +181,7 @@ private func makeUsage(
         notifier: notifier,
         deliver: { notifications in
             delivered.mutate { $0.append(contentsOf: notifications) }
+            return Set(notifications.map(\.key))
         },
         now: { now }
     )
@@ -216,7 +217,7 @@ private func makeUsage(
         cache: UsageCache(directory: dir),
         sampleLog: SampleLog(directory: dir),
         notifier: ThresholdNotifier(directory: dir),
-        deliver: { _ in },
+        deliver: { Set($0.map(\.key)) },
         now: { now }
     )
 
@@ -274,7 +275,7 @@ private func makeUsage(
         cache: cache,
         sampleLog: sampleLog,
         notifier: ThresholdNotifier(directory: dir),
-        deliver: { _ in },
+        deliver: { Set($0.map(\.key)) },
         now: { now }
     )
 
@@ -322,7 +323,7 @@ private func makeUsage(
         cache: cache,
         sampleLog: SampleLog(directory: dir),
         notifier: ThresholdNotifier(directory: dir),
-        deliver: { _ in },
+        deliver: { Set($0.map(\.key)) },
         now: { now }
     )
 
@@ -370,6 +371,7 @@ private func makeUsage(
         notifier: notifier,
         deliver: { notifications in
             delivered.mutate { $0.append(contentsOf: notifications) }
+            return Set(notifications.map(\.key))
         },
         now: { now }
     )
@@ -411,7 +413,7 @@ private func makeUsage(
         cache: UsageCache(directory: dir),
         sampleLog: SampleLog(directory: dir),
         notifier: ThresholdNotifier(directory: dir),
-        deliver: { _ in },
+        deliver: { Set($0.map(\.key)) },
         now: { clock.get() }
     )
 
@@ -449,7 +451,7 @@ private func makeUsage(
         cache: UsageCache(directory: dir),
         sampleLog: SampleLog(directory: dir),
         notifier: ThresholdNotifier(directory: dir),
-        deliver: { _ in },
+        deliver: { Set($0.map(\.key)) },
         now: { clock.get() }
     )
 
@@ -505,6 +507,7 @@ private func makeUsage(
         deliver: { notifications in
             try? await Task.sleep(for: .milliseconds(50))
             delivered.mutate { $0.append(contentsOf: notifications) }
+            return Set(notifications.map(\.key))
         },
         now: { now }
     )
@@ -525,4 +528,170 @@ private func makeUsage(
     #expect(claudeFetches.get() == 2)
     #expect(agyFetches.get() == 2)
     #expect(delivered.get().count == 1)
+}
+
+@MainActor
+@Test func recordsOnlyDeliveredNotificationKeysAndRetriesUndelivered() async throws {
+    let dir = try makeTempDirectory()
+    defer { try? FileManager.default.removeItem(at: dir) }
+
+    let now = Date(timeIntervalSince1970: 1_700_000_000)
+    let resetAt = now.addingTimeInterval(3600)
+    let notifier = ThresholdNotifier(directory: dir)
+    let attempt = LockedBox<Int>(0)
+    let deliveredBatches = LockedBox<[[String]]>([])
+
+    let coordinator = UsageCoordinator(
+        adapters: [
+            StubAdapter(providerID: "claude", displayName: "Claude Code") {
+                makeUsage(
+                    providerID: "claude",
+                    buckets: [Bucket(id: "session", label: "Session", remainingFraction: 0.08, resetsAt: resetAt)],
+                    fetchedAt: now
+                )
+            },
+            StubAdapter(providerID: "antigravity", displayName: "Antigravity") {
+                makeUsage(
+                    providerID: "antigravity",
+                    buckets: [Bucket(id: "5h", label: "5 hours", remainingFraction: 0.05, resetsAt: resetAt)],
+                    fetchedAt: now
+                )
+            },
+        ],
+        cache: UsageCache(directory: dir),
+        sampleLog: SampleLog(directory: dir),
+        notifier: notifier,
+        deliver: { notifications in
+            let currentAttempt = attempt.get()
+            attempt.set(currentAttempt + 1)
+
+            // First attempt simulates unauthorized (.notDetermined): nothing delivered.
+            if currentAttempt == 0 {
+                return []
+            }
+
+            // Second attempt delivers only claude; antigravity fails to deliver.
+            if currentAttempt == 1 {
+                let subset = notifications.filter { $0.key.providerID == "claude" }
+                deliveredBatches.mutate { $0.append(subset.map(\.key.providerID)) }
+                return Set(subset.map(\.key))
+            }
+
+            // Third attempt delivers whatever remains (only antigravity should be pending).
+            deliveredBatches.mutate { $0.append(notifications.map(\.key.providerID)) }
+            return Set(notifications.map(\.key))
+        },
+        now: { now }
+    )
+
+    await coordinator.refresh()
+    #expect(notifier.loadFired().isEmpty)
+
+    await coordinator.refresh()
+    #expect(notifier.loadFired().count == 1)
+    #expect(notifier.loadFired().first?.providerID == "claude")
+
+    await coordinator.refresh()
+    #expect(notifier.loadFired().count == 2)
+    #expect(deliveredBatches.get() == [["claude"], ["antigravity"]])
+}
+
+@MainActor
+@Test func allFailedRefreshDoesNotAdvanceLastRefresh() async throws {
+    let dir = try makeTempDirectory()
+    defer { try? FileManager.default.removeItem(at: dir) }
+
+    let t0 = Date(timeIntervalSince1970: 1_700_000_000)
+    let clock = LockedBox<Date>(t0)
+    let shouldFail = LockedBox<Bool>(true)
+    let fetchCount = LockedBox<Int>(0)
+
+    let coordinator = UsageCoordinator(
+        adapters: [
+            StubAdapter(providerID: "claude") {
+                fetchCount.mutate { $0 += 1 }
+                if shouldFail.get() {
+                    throw AdapterError.commandFailed("offline")
+                }
+                return makeUsage(
+                    providerID: "claude",
+                    buckets: [Bucket(id: "session", label: "Session", remainingFraction: 0.7, resetsAt: nil)],
+                    fetchedAt: clock.get()
+                )
+            },
+            StubAdapter(providerID: "antigravity") {
+                if shouldFail.get() {
+                    throw AdapterError.commandFailed("offline")
+                }
+                return makeUsage(
+                    providerID: "antigravity",
+                    buckets: [Bucket(id: "5h", label: "5 hours", remainingFraction: 0.8, resetsAt: nil)],
+                    fetchedAt: clock.get()
+                )
+            },
+        ],
+        cache: UsageCache(directory: dir),
+        sampleLog: SampleLog(directory: dir),
+        notifier: ThresholdNotifier(directory: dir),
+        deliver: { Set($0.map(\.key)) },
+        now: { clock.get() }
+    )
+
+    // Initial all-failed refresh leaves lastRefresh nil so staleness retries immediately.
+    await coordinator.refresh()
+    #expect(coordinator.lastRefresh == nil)
+    #expect(fetchCount.get() == 1)
+
+    let t1 = t0.addingTimeInterval(10)
+    clock.set(t1)
+    shouldFail.set(false)
+    await coordinator.refreshIfStale(olderThan: 60)
+    #expect(fetchCount.get() == 2)
+    #expect(coordinator.lastRefresh == t1)
+
+    // A later all-failed refresh preserves the previous successful lastRefresh.
+    let t2 = t1.addingTimeInterval(65)
+    clock.set(t2)
+    shouldFail.set(true)
+    await coordinator.refresh()
+    #expect(fetchCount.get() == 3)
+    #expect(coordinator.lastRefresh == t1)
+
+    // Because lastRefresh stayed at t1 (65s ago), refreshIfStale(olderThan: 60) retries.
+    shouldFail.set(false)
+    await coordinator.refreshIfStale(olderThan: 60)
+    #expect(fetchCount.get() == 4)
+    #expect(coordinator.lastRefresh == t2)
+}
+
+@MainActor
+@Test func initSeedsStatesFromCacheAsLoadingWithLastGood() async throws {
+    let dir = try makeTempDirectory()
+    defer { try? FileManager.default.removeItem(at: dir) }
+
+    let now = Date(timeIntervalSince1970: 1_700_000_000)
+    let cachedClaude = makeUsage(
+        providerID: "claude",
+        buckets: [Bucket(id: "session", label: "Session", remainingFraction: 0.42, resetsAt: nil)],
+        fetchedAt: now.addingTimeInterval(-300)
+    )
+    let cache = UsageCache(directory: dir)
+    try cache.save(["claude": cachedClaude])
+
+    let coordinator = UsageCoordinator(
+        adapters: [],
+        cache: cache,
+        sampleLog: SampleLog(directory: dir),
+        notifier: ThresholdNotifier(directory: dir),
+        deliver: { Set($0.map(\.key)) },
+        now: { now }
+    )
+
+    #expect(coordinator.lastRefresh == nil)
+    if case .failed(let message, let lastGood) = coordinator.states["claude"] {
+        #expect(message == "Loading…")
+        #expect(lastGood == cachedClaude)
+    } else {
+        Issue.record("expected claude state seeded as .failed(loading, lastGood), got \(String(describing: coordinator.states["claude"]))")
+    }
 }

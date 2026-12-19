@@ -6,7 +6,7 @@ public struct AntigravityAdapter: UsageAdapter {
     public let displayName = "Antigravity"
 
     private let runner: CommandRunner
-    private let executable: URL
+    private let resolveExecutable: @Sendable () throws -> URL
     private let timeout: Duration
 
     private static let windowLabels: [String: String] = [
@@ -15,12 +15,31 @@ public struct AntigravityAdapter: UsageAdapter {
     ]
 
     public init(runner: CommandRunner, executable: URL, timeout: Duration = .seconds(15)) {
+        self.init(runner: runner, resolveExecutable: { executable }, timeout: timeout)
+    }
+
+    public init(
+        runner: CommandRunner,
+        resolveExecutable: @Sendable @escaping () throws -> URL,
+        timeout: Duration = .seconds(15)
+    ) {
         self.runner = runner
-        self.executable = executable
+        self.resolveExecutable = resolveExecutable
         self.timeout = timeout
     }
 
     public func fetch() async throws -> ProviderUsage {
+        let executable: URL
+        do {
+            executable = try resolveExecutable()
+        } catch let error as ResolveError {
+            throw AdapterError.binaryUnavailable(Self.describe(resolveError: error))
+        } catch let error as AdapterError {
+            throw error
+        } catch {
+            throw AdapterError.binaryUnavailable(error.localizedDescription)
+        }
+
         let output: String
         do {
             output = try await runner.run(
@@ -71,6 +90,13 @@ public struct AntigravityAdapter: UsageAdapter {
                 )
             }
             return BucketGroup(name: rawGroup.name, buckets: buckets)
+        }
+    }
+
+    private static func describe(resolveError: ResolveError) -> String {
+        switch resolveError {
+        case .notFound(let name):
+            return "\(name) binary not found"
         }
     }
 

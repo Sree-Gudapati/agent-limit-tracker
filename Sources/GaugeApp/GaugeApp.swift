@@ -222,8 +222,14 @@ final class AppRuntime: ObservableObject {
         let runner = ProcessRunner()
 
         let adapters: [UsageAdapter] = [
-            makeClaudeAdapter(resolver: resolver, runner: runner),
-            makeAntigravityAdapter(resolver: resolver, runner: runner),
+            ClaudeAdapter(
+                runner: runner,
+                resolveExecutable: { try resolver.resolve("claude") }
+            ),
+            AntigravityAdapter(
+                runner: runner,
+                resolveExecutable: { try resolver.resolve("agy") }
+            ),
         ]
 
         let supportDirectory = applicationSupportDirectory()
@@ -260,32 +266,6 @@ final class AppRuntime: ObservableObject {
         return trimmed
     }
 
-    private static func makeClaudeAdapter(resolver: BinaryResolver, runner: ProcessRunner) -> UsageAdapter {
-        do {
-            let executable = try resolver.resolve("claude")
-            return ClaudeAdapter(runner: runner, executable: executable)
-        } catch {
-            return UnavailableAdapter(
-                providerID: "claude",
-                displayName: "Claude Code",
-                message: "claude binary not found"
-            )
-        }
-    }
-
-    private static func makeAntigravityAdapter(resolver: BinaryResolver, runner: ProcessRunner) -> UsageAdapter {
-        do {
-            let executable = try resolver.resolve("agy")
-            return AntigravityAdapter(runner: runner, executable: executable)
-        } catch {
-            return UnavailableAdapter(
-                providerID: "antigravity",
-                displayName: "Antigravity",
-                message: "agy binary not found"
-            )
-        }
-    }
-
     private static func applicationSupportDirectory(fileManager: FileManager = .default) -> URL {
         let baseURL = fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? fileManager.temporaryDirectory
@@ -296,24 +276,17 @@ final class AppRuntime: ObservableObject {
     }
 }
 
-/// Placeholder adapter used when a provider's CLI binary cannot be resolved at launch,
-/// so the app starts cleanly and surfaces `.failed` (with any cached last-good) on refresh.
-private struct UnavailableAdapter: UsageAdapter {
-    let providerID: String
-    let displayName: String
-    let message: String
-
-    func fetch() async throws -> ProviderUsage {
-        throw AdapterError.binaryUnavailable(message)
-    }
-}
-
 /// Requests authorization once and delivers immediate `UNNotificationRequest` items.
 /// Skips `UNUserNotificationCenter.current()` when running outside a bundled app
 /// (no `bundleIdentifier`), avoiding an Objective-C exception during `swift run`.
-private enum NotificationManager {
+enum NotificationManager {
     private static var isSupported: Bool {
         Bundle.main.bundleIdentifier != nil
+    }
+
+    static func authorizationStatus() async -> UNAuthorizationStatus? {
+        guard isSupported else { return nil }
+        return await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
     }
 
     @MainActor
@@ -329,18 +302,19 @@ private enum NotificationManager {
         }
     }
 
-    static func deliver(_ notifications: [PendingNotification]) async {
-        guard !notifications.isEmpty, isSupported else { return }
+    static func deliver(_ notifications: [PendingNotification]) async -> Set<NotificationKey> {
+        guard !notifications.isEmpty, isSupported else { return [] }
 
         let center = UNUserNotificationCenter.current()
         let settings = await center.notificationSettings()
         guard settings.authorizationStatus == .authorized
             || settings.authorizationStatus == .provisional else {
-            // Notifications denied or not yet granted — drop silently.
-            // Future task: surface this disabled state in SettingsView.
-            return
+            // Notifications denied or not yet granted — report none delivered so
+            // UsageCoordinator retries on a subsequent refresh once authorized.
+            return []
         }
 
+        var delivered: Set<NotificationKey> = []
         for notification in notifications {
             let content = UNMutableNotificationContent()
             content.title = notification.title
@@ -352,8 +326,14 @@ private enum NotificationManager {
                 content: content,
                 trigger: nil
             )
-            try? await center.add(request)
+            do {
+                try await center.add(request)
+                delivered.insert(notification.key)
+            } catch {
+                // Leave undelivered so a subsequent refresh can retry.
+            }
         }
+        return delivered
     }
 
     private static func identifier(for key: NotificationKey) -> String {
@@ -363,11 +343,18 @@ private enum NotificationManager {
 }
 
 /// Manages `SMAppService.mainApp` registration backed by `DefaultsKey.launchAtLogin`.
-/// Wire `isEnabled` / `setEnabled(_:)` from `SettingsView` once the settings UI is built.
 @MainActor
 enum LoginItemManager {
     static var isEnabled: Bool {
-        get { UserDefaults.standard.bool(forKey: DefaultsKey.launchAtLogin) }
+        get {
+            if UserDefaults.standard.object(forKey: DefaultsKey.launchAtLogin) != nil {
+                return UserDefaults.standard.bool(forKey: DefaultsKey.launchAtLogin)
+            }
+            // Fall back to System Settings state when the user has not set a preference here.
+            guard Bundle.main.bundleURL.pathExtension == "app" else { return false }
+            let status = SMAppService.mainApp.status
+            return status == .enabled || status == .requiresApproval
+        }
         set { setEnabled(newValue, defaults: .standard) }
     }
 
@@ -379,6 +366,9 @@ enum LoginItemManager {
     static func sync(with defaults: UserDefaults = .standard) {
         // SMAppService.mainApp only applies inside a .app bundle.
         guard Bundle.main.bundleURL.pathExtension == "app" else { return }
+        // Only reconcile registration when the user has explicitly saved a preference,
+        // so manual changes in System Settings are not silently undone at launch.
+        guard defaults.object(forKey: DefaultsKey.launchAtLogin) != nil else { return }
 
         let desired = defaults.bool(forKey: DefaultsKey.launchAtLogin)
         let service = SMAppService.mainApp

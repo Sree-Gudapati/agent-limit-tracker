@@ -100,20 +100,10 @@ public struct ThresholdNotifier: Sendable {
     private static func body(for bucket: Bucket, now: Date) -> String {
         let percent = Int((bucket.remainingFraction * 100).rounded())
         var text = "\(percent)% left"
-        if let resetsAt = bucket.resetsAt {
-            text += " — resets in \(relativeString(from: now, to: resetsAt))"
+        if let relative = ResetFormatter.relative(bucket.resetsAt, now: now) {
+            text += " — resets \(relative)"
         }
         return text
-    }
-
-    /// Short, deterministic "Xd"/"Xh"/"Xm" rendering of the time until `resetsAt`.
-    private static func relativeString(from now: Date, to resetsAt: Date) -> String {
-        let totalMinutes = max(0, Int((resetsAt.timeIntervalSince(now) / 60).rounded()))
-        let days = totalMinutes / (24 * 60)
-        if days > 0 { return "\(days)d" }
-        let hours = totalMinutes / 60
-        if hours > 0 { return "\(hours)h" }
-        return "\(totalMinutes)m"
     }
 
     /// Loads the set of previously-fired keys. Never throws — a missing or corrupt
