@@ -1,0 +1,289 @@
+import AppKit
+import GaugeCore
+import SwiftUI
+
+/// Main 300pt popover panel displaying all providers in stable sorted order,
+/// with a refresh header and status/action footer.
+struct PanelView: View {
+    @ObservedObject private var coordinator: UsageCoordinator
+    private let onOpenSettings: (() -> Void)?
+    private let onQuit: () -> Void
+
+    @State private var isRefreshing = false
+
+    init(
+        coordinator: UsageCoordinator,
+        onOpenSettings: (() -> Void)? = nil,
+        onQuit: @escaping () -> Void = { NSApplication.shared.terminate(nil) }
+    ) {
+        self.coordinator = coordinator
+        self.onOpenSettings = onOpenSettings
+        self.onQuit = onQuit
+    }
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 60)) { context in
+            PanelContentView(
+                states: coordinator.states,
+                lastRefresh: coordinator.lastRefresh,
+                isRefreshing: isRefreshing,
+                now: context.date,
+                onRefresh: {
+                    isRefreshing = true
+                    defer { isRefreshing = false }
+                    await coordinator.refresh()
+                },
+                onOpenSettings: onOpenSettings,
+                onQuit: onQuit
+            )
+        }
+    }
+}
+
+/// Pure presentation view backing `PanelView` so `#Preview` blocks can render
+/// static mock states without instantiating a live `UsageCoordinator`.
+struct PanelContentView: View {
+    let states: [String: ProviderState]
+    let lastRefresh: Date?
+    var isRefreshing: Bool = false
+    var now: Date = .now
+    var onRefresh: () async -> Void = {}
+    var onOpenSettings: (() -> Void)? = nil
+    var onQuit: () -> Void = { NSApplication.shared.terminate(nil) }
+
+    private var sortedProviders: [(id: String, state: ProviderState)] {
+        states.keys.sorted().compactMap { key in
+            guard let state = states[key] else { return nil }
+            return (id: key, state: state)
+        }
+    }
+
+    private var updatedLabel: String {
+        guard let lastRefresh else {
+            return "Not updated yet"
+        }
+        return "Updated \(RelativeAgeFormatter.ago(from: lastRefresh, now: now))"
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            header
+
+            Divider()
+
+            if sortedProviders.isEmpty {
+                Text("No usage data yet")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .center)
+                    .padding(.vertical, 12)
+            } else {
+                VStack(alignment: .leading, spacing: 12) {
+                    ForEach(Array(sortedProviders.enumerated()), id: \.element.id) { index, entry in
+                        if index > 0 {
+                            Divider()
+                        }
+                        ProviderSection(providerID: entry.id, state: entry.state, now: now)
+                    }
+                }
+            }
+
+            Divider()
+
+            footer
+        }
+        .padding(12)
+        .frame(width: 300)
+        .background(Color(nsColor: .windowBackgroundColor))
+    }
+
+    private var header: some View {
+        HStack {
+            Text("Gauge")
+                .font(.headline)
+
+            Spacer()
+
+            Button {
+                Task {
+                    await onRefresh()
+                }
+            } label: {
+                Image(systemName: "arrow.clockwise")
+                    .font(.system(size: 12, weight: .medium))
+            }
+            .buttonStyle(.borderless)
+            .disabled(isRefreshing)
+            .help("Refresh usage")
+            .accessibilityLabel("Refresh")
+        }
+    }
+
+    private var footer: some View {
+        HStack(spacing: 4) {
+            Text(updatedLabel)
+                .font(.caption2)
+                .foregroundStyle(.tertiary)
+
+            Spacer()
+
+            Button("Settings") {
+                onOpenSettings?()
+            }
+            .buttonStyle(.borderless)
+            .font(.caption2)
+            .foregroundStyle(.secondary)
+
+            Text("·")
+                .font(.caption2)
+                .foregroundStyle(.tertiary)
+
+            Button("Quit") {
+                onQuit()
+            }
+            .buttonStyle(.borderless)
+            .font(.caption2)
+            .foregroundStyle(.secondary)
+        }
+    }
+}
+
+private enum PanelPreviewFixtures {
+    static func normal(now: Date) -> [String: ProviderState] {
+        [
+            "claude": .ok(ProviderUsage(
+                providerID: "claude",
+                groups: [
+                    BucketGroup(name: nil, buckets: [
+                        Bucket(id: "session", label: "Session", remainingFraction: 0.57, resetsAt: now.addingTimeInterval(2 * 3600 + 20 * 60)),
+                        Bucket(id: "week", label: "This week", remainingFraction: 0.86, resetsAt: now.addingTimeInterval(6 * 86400)),
+                    ])
+                ],
+                fetchedAt: now
+            )),
+            "antigravity": .ok(ProviderUsage(
+                providerID: "antigravity",
+                groups: [
+                    BucketGroup(name: "Gemini Models", buckets: [
+                        Bucket(id: "5h", label: "5 hours", remainingFraction: 0.60, resetsAt: now.addingTimeInterval(3 * 3600 + 10 * 60)),
+                        Bucket(id: "weekly", label: "This week", remainingFraction: 0.90, resetsAt: now.addingTimeInterval(5 * 86400)),
+                    ])
+                ],
+                fetchedAt: now
+            )),
+        ]
+    }
+
+    static func low(now: Date) -> [String: ProviderState] {
+        [
+            "claude": .ok(ProviderUsage(
+                providerID: "claude",
+                groups: [
+                    BucketGroup(name: nil, buckets: [
+                        Bucket(id: "session", label: "Session", remainingFraction: 0.22, resetsAt: now.addingTimeInterval(95 * 60)),
+                        Bucket(id: "week", label: "This week", remainingFraction: 0.08, resetsAt: now.addingTimeInterval(2 * 86400)),
+                    ])
+                ],
+                fetchedAt: now
+            )),
+            "antigravity": .ok(ProviderUsage(
+                providerID: "antigravity",
+                groups: [
+                    BucketGroup(name: "Gemini Models", buckets: [
+                        Bucket(id: "5h", label: "5 hours", remainingFraction: 0.09, resetsAt: now.addingTimeInterval(41 * 60)),
+                        Bucket(id: "weekly", label: "This week", remainingFraction: 0.24, resetsAt: now.addingTimeInterval(4 * 86400)),
+                    ])
+                ],
+                fetchedAt: now
+            )),
+        ]
+    }
+
+    static func failed(now: Date) -> [String: ProviderState] {
+        [
+            "claude": .ok(ProviderUsage(
+                providerID: "claude",
+                groups: [
+                    BucketGroup(name: nil, buckets: [
+                        Bucket(id: "session", label: "Session", remainingFraction: 0.57, resetsAt: now.addingTimeInterval(2 * 3600 + 20 * 60)),
+                        Bucket(id: "week", label: "This week", remainingFraction: 0.86, resetsAt: now.addingTimeInterval(6 * 86400)),
+                    ])
+                ],
+                fetchedAt: now
+            )),
+            "antigravity": .failed(
+                message: "agy exited with status 1",
+                lastGood: ProviderUsage(
+                    providerID: "antigravity",
+                    groups: [
+                        BucketGroup(name: "Gemini Models", buckets: [
+                            Bucket(id: "5h", label: "5 hours", remainingFraction: 0.60, resetsAt: now.addingTimeInterval(3 * 3600)),
+                            Bucket(id: "weekly", label: "This week", remainingFraction: 0.90, resetsAt: now.addingTimeInterval(5 * 86400)),
+                        ])
+                    ],
+                    fetchedAt: now.addingTimeInterval(-22 * 60)
+                )
+            ),
+        ]
+    }
+}
+
+#Preview("PanelView · Normal · Light") {
+    let now = Date()
+    PanelContentView(
+        states: PanelPreviewFixtures.normal(now: now),
+        lastRefresh: now.addingTimeInterval(-2 * 60),
+        now: now
+    )
+    .preferredColorScheme(.light)
+}
+
+#Preview("PanelView · Normal · Dark") {
+    let now = Date()
+    PanelContentView(
+        states: PanelPreviewFixtures.normal(now: now),
+        lastRefresh: now.addingTimeInterval(-2 * 60),
+        now: now
+    )
+    .preferredColorScheme(.dark)
+}
+
+#Preview("PanelView · Low · Light") {
+    let now = Date()
+    PanelContentView(
+        states: PanelPreviewFixtures.low(now: now),
+        lastRefresh: now.addingTimeInterval(-4 * 60),
+        now: now
+    )
+    .preferredColorScheme(.light)
+}
+
+#Preview("PanelView · Low · Dark") {
+    let now = Date()
+    PanelContentView(
+        states: PanelPreviewFixtures.low(now: now),
+        lastRefresh: now.addingTimeInterval(-4 * 60),
+        now: now
+    )
+    .preferredColorScheme(.dark)
+}
+
+#Preview("PanelView · Failed · Light") {
+    let now = Date()
+    PanelContentView(
+        states: PanelPreviewFixtures.failed(now: now),
+        lastRefresh: now.addingTimeInterval(-22 * 60),
+        now: now
+    )
+    .preferredColorScheme(.light)
+}
+
+#Preview("PanelView · Failed · Dark") {
+    let now = Date()
+    PanelContentView(
+        states: PanelPreviewFixtures.failed(now: now),
+        lastRefresh: now.addingTimeInterval(-22 * 60),
+        now: now
+    )
+    .preferredColorScheme(.dark)
+}
