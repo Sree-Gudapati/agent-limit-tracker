@@ -112,6 +112,25 @@ private func tempDirectory() -> URL {
     #expect(n.body.contains("41m"))
 }
 
+@Test func bodyUsesResetFormatterForCompoundDurationAndPastDates() throws {
+    let now = Date(timeIntervalSince1970: 1_766_100_000)
+    let compound = ThresholdNotifier.evaluate(
+        usage: ["claude": usage(buckets: [bucket(id: "session", fraction: 0.09, resetsAt: now.addingTimeInterval(2 * 3600 + 20 * 60))])],
+        displayNames: ["claude": "Claude Code"],
+        fired: [],
+        now: now
+    )
+    #expect(try #require(compound.first).body == "9% left — resets in 2h 20m")
+
+    let past = ThresholdNotifier.evaluate(
+        usage: ["claude": usage(buckets: [bucket(id: "session", fraction: 0.09, resetsAt: now.addingTimeInterval(-60))])],
+        displayNames: ["claude": "Claude Code"],
+        fired: [],
+        now: now
+    )
+    #expect(try #require(past.first).body == "9% left — resets now")
+}
+
 @Test func titleCombinesDisplayNameAndBucketLabel() throws {
     let now = Date()
     let providerUsage = usage(buckets: [bucket(label: "Session", fraction: 0.08, resetsAt: now.addingTimeInterval(60))])
