@@ -15,7 +15,14 @@
 - Swift 6.4, `// swift-tools-version: 6.0`, platform `.macOS(.v14)`. Strict concurrency is on; all model types are `Sendable`.
 - **Zero third-party dependencies.** `Package.swift` has an empty `dependencies` array.
 - Every adapter normalises to `remainingFraction: Double` in `0.0...1.0`, **always remaining**, never used.
-- Severity thresholds: amber at `< 0.25`, red at `< 0.10`. Same values drive colours and notifications.
+- Severity thresholds, stated as exact boundaries (the spec's table is
+  `> 25%` normal, `10–25%` amber, `< 10%` red, so both endpoints are amber):
+  - `.normal` when `fraction > 0.25`
+  - `.warning` when `0.10 <= fraction <= 0.25`
+  - `.critical` when `fraction < 0.10`
+
+  These same constants drive colours and notification crossings — one
+  definition, on `Severity`, used by both.
 - Poll interval 5 minutes (300s); panel-open refresh if cache older than 60s; adapter timeout 15 seconds.
 - Antigravity stops, in order: `#FF9A2B`, `#FF4E6A`, `#8B5CF6`, `#3B82F6`, `#22C55E`. Claude: `#D97757`.
 - Severity colours: amber `#f0b232`, red `#f26d6d`.
@@ -119,9 +126,11 @@ Tasks within a wave touch disjoint files and may run concurrently.
 }
 @Test func severityThresholds() {
     #expect(bucket(0.26).severity == .normal)
-    #expect(bucket(0.25).severity == .warning)   // boundary: 0.25 is warning
-    #expect(bucket(0.10).severity == .critical)  // boundary: 0.10 is critical
+    #expect(bucket(0.25).severity == .warning)   // upper boundary inclusive
+    #expect(bucket(0.10).severity == .warning)   // lower boundary inclusive
     #expect(bucket(0.09).severity == .critical)
+    #expect(bucket(1.00).severity == .normal)
+    #expect(bucket(0.00).severity == .critical)
 }
 @Test func tightestBucketIsLowestAcrossAllGroups() {
     // two groups; lowest fraction lives in the second group
@@ -471,7 +480,7 @@ Spec note: v1 writes but never reads this. Tests are the only reader.
 ```
 
 - [ ] **Step 2: Run to verify failure.**
-- [ ] **Step 3: Implement.** `evaluate` walks every bucket of every provider, picks the lowest threshold the fraction is below, builds the key, and skips it if present in `fired`. Title is the display name plus bucket label; body is `"<pct>% left — resets in <relative>"`. Persist fired keys to `fired-notifications.json`; `recordFired` prunes entries whose `resetsAt` precedes `now`.
+- [ ] **Step 3: Implement.** `evaluate` walks every bucket of every provider, picks the lowest threshold the fraction is below, builds the key, and skips it if present in `fired`. **Use `Severity.warningThreshold` and `Severity.criticalThreshold` from Task 1** — do not restate `0.25` / `0.10` here, so colours and notifications cannot drift apart. The caller passes only providers in `.ok`; a `.failed` provider is simply absent from the dictionary. Title is the display name plus bucket label; body is `"<pct>% left — resets in <relative>"`. Persist fired keys to `fired-notifications.json`; `recordFired` prunes entries whose `resetsAt` precedes `now`.
 - [ ] **Step 4: Run tests** — expected PASS.
 - [ ] **Step 5: Commit** — `feat: threshold notification logic with per-window dedupe`
 
@@ -530,8 +539,9 @@ Spec note: v1 writes but never reads this. Tests are the only reader.
 ### Task 10: Theme and formatters
 
 **Files:**
-- Create: `Sources/GaugeApp/Theme.swift`, `Sources/GaugeApp/Formatters.swift`
-- Test: `Tests/GaugeCoreTests/FormattersTests.swift` *(move `Formatters` into `GaugeCore` so it is testable; `Theme` stays in the app target as it is SwiftUI-only)*
+- Create: `Sources/GaugeCore/Formatters.swift` — `ResetFormatter`, pure Foundation, so it is unit-testable
+- Create: `Sources/GaugeApp/Theme.swift` — SwiftUI-only, lives in the app target
+- Test: `Tests/GaugeCoreTests/FormattersTests.swift`
 
 **Interfaces:**
 - Produces:
@@ -562,7 +572,7 @@ Spec note: v1 writes but never reads this. Tests are the only reader.
 ```
 
 - [ ] **Step 2: Run to verify failure.**
-- [ ] **Step 3: Implement `ResetFormatter` in `GaugeCore`; implement `Theme` in the app target.** Theme colours must be built so the ring's centre hole uses a semantic background (`Color(nsColor: .windowBackgroundColor)` in the panel, `.clear` over the menu bar), never a hard-coded hex — see the spec's light/dark section.
+- [ ] **Step 3: Implement `ResetFormatter` in `Sources/GaugeCore/Formatters.swift`; implement `Theme` in `Sources/GaugeApp/Theme.swift`.** Theme colours must be built so the ring's centre hole uses a semantic background (`Color(nsColor: .windowBackgroundColor)` in the panel, `.clear` over the menu bar), never a hard-coded hex — see the spec's light/dark section.
 - [ ] **Step 4: Run tests** — expected PASS.
 - [ ] **Step 5: Commit** — `feat: reset formatters and theme`
 
