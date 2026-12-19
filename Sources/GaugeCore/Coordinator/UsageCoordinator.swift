@@ -115,9 +115,9 @@ public final class UsageCoordinator: ObservableObject {
         }
 
         states = newStates
-        lastRefresh = timestamp
 
         if !okUsage.isEmpty {
+            lastRefresh = timestamp
             try? cache.save(mergedCache)
         }
         if !samples.isEmpty {

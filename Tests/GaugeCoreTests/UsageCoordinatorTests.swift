@@ -595,3 +595,71 @@ private func makeUsage(
     #expect(notifier.loadFired().count == 2)
     #expect(deliveredBatches.get() == [["claude"], ["antigravity"]])
 }
+
+@MainActor
+@Test func allFailedRefreshDoesNotAdvanceLastRefresh() async throws {
+    let dir = try makeTempDirectory()
+    defer { try? FileManager.default.removeItem(at: dir) }
+
+    let t0 = Date(timeIntervalSince1970: 1_700_000_000)
+    let clock = LockedBox<Date>(t0)
+    let shouldFail = LockedBox<Bool>(true)
+    let fetchCount = LockedBox<Int>(0)
+
+    let coordinator = UsageCoordinator(
+        adapters: [
+            StubAdapter(providerID: "claude") {
+                fetchCount.mutate { $0 += 1 }
+                if shouldFail.get() {
+                    throw AdapterError.commandFailed("offline")
+                }
+                return makeUsage(
+                    providerID: "claude",
+                    buckets: [Bucket(id: "session", label: "Session", remainingFraction: 0.7, resetsAt: nil)],
+                    fetchedAt: clock.get()
+                )
+            },
+            StubAdapter(providerID: "antigravity") {
+                if shouldFail.get() {
+                    throw AdapterError.commandFailed("offline")
+                }
+                return makeUsage(
+                    providerID: "antigravity",
+                    buckets: [Bucket(id: "5h", label: "5 hours", remainingFraction: 0.8, resetsAt: nil)],
+                    fetchedAt: clock.get()
+                )
+            },
+        ],
+        cache: UsageCache(directory: dir),
+        sampleLog: SampleLog(directory: dir),
+        notifier: ThresholdNotifier(directory: dir),
+        deliver: { Set($0.map(\.key)) },
+        now: { clock.get() }
+    )
+
+    // Initial all-failed refresh leaves lastRefresh nil so staleness retries immediately.
+    await coordinator.refresh()
+    #expect(coordinator.lastRefresh == nil)
+    #expect(fetchCount.get() == 1)
+
+    let t1 = t0.addingTimeInterval(10)
+    clock.set(t1)
+    shouldFail.set(false)
+    await coordinator.refreshIfStale(olderThan: 60)
+    #expect(fetchCount.get() == 2)
+    #expect(coordinator.lastRefresh == t1)
+
+    // A later all-failed refresh preserves the previous successful lastRefresh.
+    let t2 = t1.addingTimeInterval(65)
+    clock.set(t2)
+    shouldFail.set(true)
+    await coordinator.refresh()
+    #expect(fetchCount.get() == 3)
+    #expect(coordinator.lastRefresh == t1)
+
+    // Because lastRefresh stayed at t1 (65s ago), refreshIfStale(olderThan: 60) retries.
+    shouldFail.set(false)
+    await coordinator.refreshIfStale(olderThan: 60)
+    #expect(fetchCount.get() == 4)
+    #expect(coordinator.lastRefresh == t2)
+}
