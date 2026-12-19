@@ -311,9 +311,14 @@ private struct UnavailableAdapter: UsageAdapter {
 /// Requests authorization once and delivers immediate `UNNotificationRequest` items.
 /// Skips `UNUserNotificationCenter.current()` when running outside a bundled app
 /// (no `bundleIdentifier`), avoiding an Objective-C exception during `swift run`.
-private enum NotificationManager {
+enum NotificationManager {
     private static var isSupported: Bool {
         Bundle.main.bundleIdentifier != nil
+    }
+
+    static func authorizationStatus() async -> UNAuthorizationStatus? {
+        guard isSupported else { return nil }
+        return await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
     }
 
     @MainActor
@@ -370,11 +375,18 @@ private enum NotificationManager {
 }
 
 /// Manages `SMAppService.mainApp` registration backed by `DefaultsKey.launchAtLogin`.
-/// Wire `isEnabled` / `setEnabled(_:)` from `SettingsView` once the settings UI is built.
 @MainActor
 enum LoginItemManager {
     static var isEnabled: Bool {
-        get { UserDefaults.standard.bool(forKey: DefaultsKey.launchAtLogin) }
+        get {
+            if UserDefaults.standard.object(forKey: DefaultsKey.launchAtLogin) != nil {
+                return UserDefaults.standard.bool(forKey: DefaultsKey.launchAtLogin)
+            }
+            // Fall back to System Settings state when the user has not set a preference here.
+            guard Bundle.main.bundleURL.pathExtension == "app" else { return false }
+            let status = SMAppService.mainApp.status
+            return status == .enabled || status == .requiresApproval
+        }
         set { setEnabled(newValue, defaults: .standard) }
     }
 
@@ -386,6 +398,9 @@ enum LoginItemManager {
     static func sync(with defaults: UserDefaults = .standard) {
         // SMAppService.mainApp only applies inside a .app bundle.
         guard Bundle.main.bundleURL.pathExtension == "app" else { return }
+        // Only reconcile registration when the user has explicitly saved a preference,
+        // so manual changes in System Settings are not silently undone at launch.
+        guard defaults.object(forKey: DefaultsKey.launchAtLogin) != nil else { return }
 
         let desired = defaults.bool(forKey: DefaultsKey.launchAtLogin)
         let service = SMAppService.mainApp
