@@ -20,6 +20,7 @@ public final class UsageCoordinator: ObservableObject {
     private let notifier: ThresholdNotifier
     private let deliver: @Sendable ([PendingNotification]) async -> Void
     private let now: @Sendable () -> Date
+    private var inFlightRefresh: Task<Void, Never>?
 
     public init(
         adapters: [UsageAdapter],
@@ -39,7 +40,23 @@ public final class UsageCoordinator: ObservableObject {
 
     /// Fetches all configured adapters concurrently, updates published states,
     /// persists cache and samples, and delivers any newly crossed notifications.
+    /// Overlapping callers coalesce onto the same in-flight refresh task.
     public func refresh() async {
+        if let inFlightRefresh {
+            await inFlightRefresh.value
+            return
+        }
+
+        let task = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { self.inFlightRefresh = nil }
+            await self.performRefresh()
+        }
+        inFlightRefresh = task
+        await task.value
+    }
+
+    private func performRefresh() async {
         let adapters = self.adapters
 
         let outcomes = await withTaskGroup(of: FetchOutcome.self, returning: [FetchOutcome].self) { group in
@@ -60,6 +77,10 @@ public final class UsageCoordinator: ObservableObject {
                 results.append(outcome)
             }
             return results
+        }
+
+        if Task.isCancelled {
+            return
         }
 
         let timestamp = now()

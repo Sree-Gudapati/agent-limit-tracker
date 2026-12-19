@@ -465,3 +465,64 @@ private func makeUsage(
     #expect(fetchCount.get() == 2)
     #expect(coordinator.lastRefresh == later)
 }
+
+@MainActor
+@Test func overlappingRefreshesCoalesceIntoSingleFetchCycle() async throws {
+    let dir = try makeTempDirectory()
+    defer { try? FileManager.default.removeItem(at: dir) }
+
+    let now = Date(timeIntervalSince1970: 1_700_000_000)
+    let resetAt = now.addingTimeInterval(3600)
+    let claudeFetches = LockedBox<Int>(0)
+    let agyFetches = LockedBox<Int>(0)
+    let delivered = LockedBox<[PendingNotification]>([])
+
+    let claudeUsage = makeUsage(
+        providerID: "claude",
+        buckets: [Bucket(id: "session", label: "Session", remainingFraction: 0.05, resetsAt: resetAt)],
+        fetchedAt: now
+    )
+    let agyUsage = makeUsage(
+        providerID: "antigravity",
+        buckets: [Bucket(id: "5h", label: "5 hours", remainingFraction: 0.7, resetsAt: nil)],
+        fetchedAt: now
+    )
+
+    let coordinator = UsageCoordinator(
+        adapters: [
+            StubAdapter(providerID: "claude", displayName: "Claude Code", delay: .milliseconds(200)) {
+                claudeFetches.mutate { $0 += 1 }
+                return claudeUsage
+            },
+            StubAdapter(providerID: "antigravity", displayName: "Antigravity", delay: .milliseconds(200)) {
+                agyFetches.mutate { $0 += 1 }
+                return agyUsage
+            },
+        ],
+        cache: UsageCache(directory: dir),
+        sampleLog: SampleLog(directory: dir),
+        notifier: ThresholdNotifier(directory: dir),
+        deliver: { notifications in
+            try? await Task.sleep(for: .milliseconds(50))
+            delivered.mutate { $0.append(contentsOf: notifications) }
+        },
+        now: { now }
+    )
+
+    async let first: Void = coordinator.refresh()
+    async let second: Void = coordinator.refresh()
+    async let third: Void = coordinator.refreshIfStale(olderThan: 60)
+    _ = await (first, second, third)
+
+    #expect(claudeFetches.get() == 1)
+    #expect(agyFetches.get() == 1)
+    #expect(coordinator.states["claude"] == .ok(claudeUsage))
+    #expect(coordinator.states["antigravity"] == .ok(agyUsage))
+    #expect(delivered.get().count == 1)
+
+    // After the in-flight refresh completes and clears, a subsequent refresh runs normally.
+    await coordinator.refresh()
+    #expect(claudeFetches.get() == 2)
+    #expect(agyFetches.get() == 2)
+    #expect(delivered.get().count == 1)
+}
