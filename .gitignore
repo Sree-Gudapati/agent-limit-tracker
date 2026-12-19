@@ -1,0 +1,5 @@
+.build/
+.superpowers/
+*.xcuserstate
+.DS_Store
+Gauge.app/
