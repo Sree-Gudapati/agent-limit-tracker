@@ -50,3 +50,34 @@ private func makeUsage() -> ProviderUsage {
 @Test func tightestBucketIsNilWhenNoBuckets() {
     #expect(ProviderUsage(providerID: "x", groups: [], fetchedAt: .now).tightestBucket == nil)
 }
+
+@Test func decodingClampsOutOfRangeFraction() throws {
+    let json = #"{"id":"a","label":"A","remainingFraction":1.9}"#.data(using: .utf8)!
+    #expect(try JSONDecoder().decode(Bucket.self, from: json).remainingFraction == 1.0)
+}
+
+@Test func decodingClampsNegativeFraction() throws {
+    let json = #"{"id":"a","label":"A","remainingFraction":-3.0}"#.data(using: .utf8)!
+    #expect(try JSONDecoder().decode(Bucket.self, from: json).remainingFraction == 0.0)
+}
+
+@Test func providerUsageRoundTripsThroughJSON() throws {
+    let resetDate = Date(timeIntervalSince1970: 1_700_000_000)
+    let original = ProviderUsage(
+        providerID: "claude",
+        groups: [
+            BucketGroup(
+                name: "Group One",
+                buckets: [
+                    Bucket(id: "session", label: "Session", remainingFraction: 0.42, resetsAt: resetDate),
+                ]
+            ),
+        ],
+        fetchedAt: Date(timeIntervalSince1970: 1_700_000_100)
+    )
+
+    let data = try JSONEncoder().encode(original)
+    let decoded = try JSONDecoder().decode(ProviderUsage.self, from: data)
+
+    #expect(decoded == original)
+}

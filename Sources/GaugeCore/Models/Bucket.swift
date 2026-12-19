@@ -6,7 +6,7 @@ public enum Severity: Sendable, Equatable {
     case warning
     case critical
 
-    /// Fraction at or below which a bucket enters the warning band.
+    /// Fraction at or below which a bucket enters the warning band (and above `criticalThreshold`).
     public static let warningThreshold = 0.25
     /// Fraction below which a bucket enters the critical band.
     public static let criticalThreshold = 0.10
@@ -24,6 +24,16 @@ public struct Bucket: Sendable, Identifiable, Codable, Equatable {
         self.label = label
         self.remainingFraction = remainingFraction.clamped(to: 0.0...1.0)
         self.resetsAt = resetsAt
+    }
+
+    // Custom decoding so a hand-edited or stale cache file (see Task 6's persistence)
+    // can't reintroduce an out-of-range `remainingFraction` by bypassing `init(id:label:remainingFraction:resetsAt:)`.
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(String.self, forKey: .id)
+        label = try container.decode(String.self, forKey: .label)
+        remainingFraction = try container.decode(Double.self, forKey: .remainingFraction).clamped(to: 0.0...1.0)
+        resetsAt = try container.decodeIfPresent(Date.self, forKey: .resetsAt)
     }
 
     public var severity: Severity {
