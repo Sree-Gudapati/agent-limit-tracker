@@ -663,3 +663,35 @@ private func makeUsage(
     #expect(fetchCount.get() == 4)
     #expect(coordinator.lastRefresh == t2)
 }
+
+@MainActor
+@Test func initSeedsStatesFromCacheAsLoadingWithLastGood() async throws {
+    let dir = try makeTempDirectory()
+    defer { try? FileManager.default.removeItem(at: dir) }
+
+    let now = Date(timeIntervalSince1970: 1_700_000_000)
+    let cachedClaude = makeUsage(
+        providerID: "claude",
+        buckets: [Bucket(id: "session", label: "Session", remainingFraction: 0.42, resetsAt: nil)],
+        fetchedAt: now.addingTimeInterval(-300)
+    )
+    let cache = UsageCache(directory: dir)
+    try cache.save(["claude": cachedClaude])
+
+    let coordinator = UsageCoordinator(
+        adapters: [],
+        cache: cache,
+        sampleLog: SampleLog(directory: dir),
+        notifier: ThresholdNotifier(directory: dir),
+        deliver: { Set($0.map(\.key)) },
+        now: { now }
+    )
+
+    #expect(coordinator.lastRefresh == nil)
+    if case .failed(let message, let lastGood) = coordinator.states["claude"] {
+        #expect(message == "Loading…")
+        #expect(lastGood == cachedClaude)
+    } else {
+        Issue.record("expected claude state seeded as .failed(loading, lastGood), got \(String(describing: coordinator.states["claude"]))")
+    }
+}

@@ -36,6 +36,9 @@ public final class UsageCoordinator: ObservableObject {
         self.notifier = notifier
         self.deliver = deliver
         self.now = now
+        self.states = cache.load().mapValues { usage in
+            .failed(message: "Loading…", lastGood: usage)
+        }
     }
 
     /// Fetches all configured adapters concurrently, updates published states,
