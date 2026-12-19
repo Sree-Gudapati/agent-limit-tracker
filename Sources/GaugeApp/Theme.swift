@@ -16,11 +16,11 @@ enum Theme {
         Color(hex: 0x22C55E),
     ]
 
-    /// Warning threshold amber (`#F0B232`).
-    static let warning = Color(hex: 0xF0B232)
+    /// Warning threshold amber (`#8A5A00` in light mode, `#F0B232` in dark mode).
+    static let warning = Color(lightHex: 0x8A5A00, darkHex: 0xF0B232)
 
-    /// Critical threshold red (`#F26D6D`).
-    static let critical = Color(hex: 0xF26D6D)
+    /// Critical threshold red (`#C03232` in light mode, `#F26D6D` in dark mode).
+    static let critical = Color(lightHex: 0xC03232, darkHex: 0xF26D6D)
 
     /// Opaque semantic ring centre hole for the popover panel (adapts to light/dark mode).
     static let panelRingHole = Color(nsColor: .windowBackgroundColor)
@@ -47,5 +47,23 @@ private extension Color {
         let green = Double((hex >> 8) & 0xFF) / 255.0
         let blue = Double(hex & 0xFF) / 255.0
         self.init(red: red, green: green, blue: blue)
+    }
+
+    init(lightHex: UInt32, darkHex: UInt32) {
+        let lightColor = NSColor(srgbHex: lightHex)
+        let darkColor = NSColor(srgbHex: darkHex)
+        let dynamic = NSColor(name: nil) { appearance in
+            appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? darkColor : lightColor
+        }
+        self.init(nsColor: dynamic)
+    }
+}
+
+private extension NSColor {
+    convenience init(srgbHex hex: UInt32) {
+        let red = CGFloat((hex >> 16) & 0xFF) / 255.0
+        let green = CGFloat((hex >> 8) & 0xFF) / 255.0
+        let blue = CGFloat(hex & 0xFF) / 255.0
+        self.init(srgbRed: red, green: green, blue: blue, alpha: 1.0)
     }
 }
