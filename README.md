@@ -41,7 +41,7 @@ macOS apps launched via Finder or LaunchServices do not inherit your shell `PATH
 
 ## Settings & Persistence
 
-> **Current UI status:** `SettingsView` (`Sources/GaugeApp/Views/SettingsView.swift`) is currently a placeholder window. Configuration options are not yet exposed in the in-app Settings UI.
+> **Current UI status:** `SettingsView` (`Sources/GaugeApp/Views/SettingsView.swift`) exposes a launch-at-login toggle and a read-only notification-authorization status row. Binary path overrides, poll interval, and severity thresholds have no in-app UI yet — see below.
 
 ### `UserDefaults` (`com.gauge.app`)
 
@@ -49,7 +49,7 @@ Currently read/written by `GaugeApp.swift`:
 
 - `claudeBinaryOverride` (`String`) — optional explicit path to the `claude` CLI binary (wired in `AppRuntime.makeResolver`).
 - `agyBinaryOverride` (`String`) — optional explicit path to the `agy` CLI binary (wired in `AppRuntime.makeResolver`).
-- `launchAtLogin` (`Bool`) — toggles `SMAppService.mainApp` registration via `LoginItemManager.sync(with:)` at launch (no UI toggle in `SettingsView` yet).
+- `launchAtLogin` (`Bool`) — toggles `SMAppService.mainApp` registration via `LoginItemManager.sync(with:)` at launch, and is now editable via the toggle in `SettingsView`.
 - `hasRequestedNotificationAuth` (`Bool`) — tracks whether first-launch notification permission has been requested.
 
 Example override via `defaults`:
