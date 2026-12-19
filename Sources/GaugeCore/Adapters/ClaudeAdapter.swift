@@ -6,7 +6,7 @@ public struct ClaudeAdapter: UsageAdapter {
     public let displayName: String = "Claude Code"
 
     private let runner: CommandRunner
-    private let executable: URL
+    private let resolveExecutable: @Sendable () throws -> URL
     private let timeout: Duration
     private let now: @Sendable () -> Date
 
@@ -16,13 +16,38 @@ public struct ClaudeAdapter: UsageAdapter {
         timeout: Duration = .seconds(15),
         now: @Sendable @escaping () -> Date = Date.init
     ) {
+        self.init(
+            runner: runner,
+            resolveExecutable: { executable },
+            timeout: timeout,
+            now: now
+        )
+    }
+
+    public init(
+        runner: CommandRunner,
+        resolveExecutable: @Sendable @escaping () throws -> URL,
+        timeout: Duration = .seconds(15),
+        now: @Sendable @escaping () -> Date = Date.init
+    ) {
         self.runner = runner
-        self.executable = executable
+        self.resolveExecutable = resolveExecutable
         self.timeout = timeout
         self.now = now
     }
 
     public func fetch() async throws -> ProviderUsage {
+        let executable: URL
+        do {
+            executable = try resolveExecutable()
+        } catch let error as ResolveError {
+            throw AdapterError.binaryUnavailable(Self.describe(error))
+        } catch let error as AdapterError {
+            throw error
+        } catch {
+            throw AdapterError.binaryUnavailable(error.localizedDescription)
+        }
+
         let output: String
         do {
             output = try await runner.run(
@@ -159,6 +184,13 @@ public struct ClaudeAdapter: UsageAdapter {
             return calendar.date(byAdding: .year, value: 1, to: date)
         }
         return date
+    }
+
+    private static func describe(_ error: ResolveError) -> String {
+        switch error {
+        case .notFound(let name):
+            return "\(name) binary not found"
+        }
     }
 
     private static func describe(_ error: CommandError, timeout: Duration) -> String {

@@ -186,3 +186,41 @@ private actor StubCommandRunner: CommandRunner {
         }
     }
 }
+
+@Test func antigravityFetchReResolvesExecutableAndMapsResolveErrorToBinaryUnavailable() async throws {
+    final class URLBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var url: URL?
+        func get() -> URL? { lock.withLock { url } }
+        func set(_ newValue: URL?) { lock.withLock { url = newValue } }
+    }
+
+    let jsonString = try String(decoding: fixtureData("agy-usage"), as: UTF8.self)
+    let runner = StubCommandRunner(result: .success(jsonString))
+    let resolvedURL = URLBox()
+    let updatedURL = URL(filePath: "/opt/homebrew/bin/agy")
+
+    let adapter = AntigravityAdapter(
+        runner: runner,
+        resolveExecutable: {
+            guard let url = resolvedURL.get() else {
+                throw ResolveError.notFound("agy")
+            }
+            return url
+        }
+    )
+
+    do {
+        _ = try await adapter.fetch()
+        Issue.record("Expected AdapterError.binaryUnavailable")
+    } catch AdapterError.binaryUnavailable(let message) {
+        #expect(message == "agy binary not found")
+    }
+
+    resolvedURL.set(updatedURL)
+    let usage = try await adapter.fetch()
+    let calls = await runner.recordedCalls
+    #expect(calls.count == 1)
+    #expect(calls[0].executable == updatedURL)
+    #expect(usage.providerID == "antigravity")
+}

@@ -222,8 +222,14 @@ final class AppRuntime: ObservableObject {
         let runner = ProcessRunner()
 
         let adapters: [UsageAdapter] = [
-            makeClaudeAdapter(resolver: resolver, runner: runner),
-            makeAntigravityAdapter(resolver: resolver, runner: runner),
+            ClaudeAdapter(
+                runner: runner,
+                resolveExecutable: { try resolver.resolve("claude") }
+            ),
+            AntigravityAdapter(
+                runner: runner,
+                resolveExecutable: { try resolver.resolve("agy") }
+            ),
         ]
 
         let supportDirectory = applicationSupportDirectory()
@@ -260,32 +266,6 @@ final class AppRuntime: ObservableObject {
         return trimmed
     }
 
-    private static func makeClaudeAdapter(resolver: BinaryResolver, runner: ProcessRunner) -> UsageAdapter {
-        do {
-            let executable = try resolver.resolve("claude")
-            return ClaudeAdapter(runner: runner, executable: executable)
-        } catch {
-            return UnavailableAdapter(
-                providerID: "claude",
-                displayName: "Claude Code",
-                message: "claude binary not found"
-            )
-        }
-    }
-
-    private static func makeAntigravityAdapter(resolver: BinaryResolver, runner: ProcessRunner) -> UsageAdapter {
-        do {
-            let executable = try resolver.resolve("agy")
-            return AntigravityAdapter(runner: runner, executable: executable)
-        } catch {
-            return UnavailableAdapter(
-                providerID: "antigravity",
-                displayName: "Antigravity",
-                message: "agy binary not found"
-            )
-        }
-    }
-
     private static func applicationSupportDirectory(fileManager: FileManager = .default) -> URL {
         let baseURL = fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? fileManager.temporaryDirectory
@@ -293,18 +273,6 @@ final class AppRuntime: ObservableObject {
         let directory = baseURL.appendingPathComponent(folderName, isDirectory: true)
         try? fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
         return directory
-    }
-}
-
-/// Placeholder adapter used when a provider's CLI binary cannot be resolved at launch,
-/// so the app starts cleanly and surfaces `.failed` (with any cached last-good) on refresh.
-private struct UnavailableAdapter: UsageAdapter {
-    let providerID: String
-    let displayName: String
-    let message: String
-
-    func fetch() async throws -> ProviderUsage {
-        throw AdapterError.binaryUnavailable(message)
     }
 }
 

@@ -182,3 +182,40 @@ private let ref = utcDate("2026-12-19T08:00:00Z") // Dec 19, 2026 00:00 PST (UTC
         // expected
     }
 }
+
+@Test func claudeFetchReResolvesExecutableAndMapsResolveErrorToBinaryUnavailable() async throws {
+    final class URLBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var url: URL?
+        func get() -> URL? { lock.withLock { url } }
+        func set(_ newValue: URL?) { lock.withLock { url = newValue } }
+    }
+
+    let raw = try rawFixture("claude-usage")
+    let runner = RecordingRunner(output: raw)
+    let resolvedURL = URLBox()
+    let updatedURL = URL(filePath: "/opt/homebrew/bin/claude")
+
+    let adapter = ClaudeAdapter(
+        runner: runner,
+        resolveExecutable: {
+            guard let url = resolvedURL.get() else {
+                throw ResolveError.notFound("claude")
+            }
+            return url
+        },
+        now: { ref }
+    )
+
+    do {
+        _ = try await adapter.fetch()
+        Issue.record("Expected AdapterError.binaryUnavailable")
+    } catch AdapterError.binaryUnavailable(let message) {
+        #expect(message == "claude binary not found")
+    }
+
+    resolvedURL.set(updatedURL)
+    let usage = try await adapter.fetch()
+    #expect(await runner.lastExecutable == updatedURL)
+    #expect(usage.providerID == "claude")
+}
