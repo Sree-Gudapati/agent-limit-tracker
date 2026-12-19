@@ -82,3 +82,37 @@ private func makeNonExecutableFile(in dir: URL, named name: String) throws -> UR
         try resolver.resolve("nope")
     }
 }
+
+@Test func resolvesWhenSearchPathEntryIsItselfTheBinary() throws {
+    let dir = try makeTempDir()
+    defer { try? FileManager.default.removeItem(at: dir) }
+
+    let binary = try makeExecutableFile(in: dir, named: "agy")
+
+    // Pass the FILE path itself as the search-path entry, not its directory —
+    // this is the shape of the known install locations like
+    // ~/.gemini/bin/agy, ~/.local/bin/claude, ~/.claude/local/claude.
+    let resolver = BinaryResolver(searchPaths: [binary.path])
+
+    let resolved = try resolver.resolve("agy")
+    #expect(resolved == binary)
+}
+
+@Test func skipsFullPathEntryWhoseFilenameDoesNotMatch() throws {
+    let decoyDir = try makeTempDir()
+    let realDir = try makeTempDir()
+    defer {
+        try? FileManager.default.removeItem(at: decoyDir)
+        try? FileManager.default.removeItem(at: realDir)
+    }
+
+    // A full-path entry for a DIFFERENT binary (e.g. the "agy" known location)
+    // must not be mistaken for a match when resolving "claude".
+    let decoy = try makeExecutableFile(in: decoyDir, named: "agy")
+    let realBinary = try makeExecutableFile(in: realDir, named: "claude")
+
+    let resolver = BinaryResolver(searchPaths: [decoy.path, realDir.path])
+
+    let resolved = try resolver.resolve("claude")
+    #expect(resolved == realBinary)
+}
