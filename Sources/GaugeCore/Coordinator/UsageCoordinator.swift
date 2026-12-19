@@ -1,0 +1,148 @@
+import Combine
+import Foundation
+
+/// Per-provider fetch state exposed by `UsageCoordinator`.
+public enum ProviderState: Sendable, Equatable {
+    case ok(ProviderUsage)
+    case failed(message: String, lastGood: ProviderUsage?)
+}
+
+/// Orchestrates concurrent adapter fetches, disk caching, sample logging,
+/// and threshold notification evaluation with per-provider failure isolation.
+@MainActor
+public final class UsageCoordinator: ObservableObject {
+    @Published public private(set) var states: [String: ProviderState] = [:]
+    @Published public private(set) var lastRefresh: Date?
+
+    private let adapters: [UsageAdapter]
+    private let cache: UsageCache
+    private let sampleLog: SampleLog
+    private let notifier: ThresholdNotifier
+    private let deliver: @Sendable ([PendingNotification]) async -> Void
+    private let now: @Sendable () -> Date
+
+    public init(
+        adapters: [UsageAdapter],
+        cache: UsageCache,
+        sampleLog: SampleLog,
+        notifier: ThresholdNotifier,
+        deliver: @escaping @Sendable ([PendingNotification]) async -> Void,
+        now: @escaping @Sendable () -> Date = Date.init
+    ) {
+        self.adapters = adapters
+        self.cache = cache
+        self.sampleLog = sampleLog
+        self.notifier = notifier
+        self.deliver = deliver
+        self.now = now
+    }
+
+    /// Fetches all configured adapters concurrently, updates published states,
+    /// persists cache and samples, and delivers any newly crossed notifications.
+    public func refresh() async {
+        let adapters = self.adapters
+
+        let outcomes = await withTaskGroup(of: FetchOutcome.self, returning: [FetchOutcome].self) { group in
+            for adapter in adapters {
+                group.addTask {
+                    do {
+                        let usage = try await adapter.fetch()
+                        return .success(providerID: adapter.providerID, usage: usage)
+                    } catch {
+                        return .failure(providerID: adapter.providerID, message: Self.errorMessage(for: error))
+                    }
+                }
+            }
+
+            var results: [FetchOutcome] = []
+            results.reserveCapacity(adapters.count)
+            for await outcome in group {
+                results.append(outcome)
+            }
+            return results
+        }
+
+        let timestamp = now()
+        let cached = cache.load()
+        var mergedCache = cached
+        var newStates: [String: ProviderState] = [:]
+        var okUsage: [String: ProviderUsage] = [:]
+        var samples: [Sample] = []
+
+        for outcome in outcomes {
+            switch outcome {
+            case .success(let providerID, let usage):
+                newStates[providerID] = .ok(usage)
+                okUsage[providerID] = usage
+                mergedCache[providerID] = usage
+                for group in usage.groups {
+                    for bucket in group.buckets {
+                        samples.append(Sample(
+                            timestamp: timestamp,
+                            providerID: providerID,
+                            bucketID: bucket.id,
+                            remainingFraction: bucket.remainingFraction
+                        ))
+                    }
+                }
+            case .failure(let providerID, let message):
+                // Failed providers keep their cached last-good for display only;
+                // they are intentionally excluded from okUsage and samples so
+                // they never trigger notifications or pollute history.
+                newStates[providerID] = .failed(message: message, lastGood: cached[providerID])
+            }
+        }
+
+        states = newStates
+        lastRefresh = timestamp
+
+        if !okUsage.isEmpty {
+            try? cache.save(mergedCache)
+        }
+        if !samples.isEmpty {
+            try? sampleLog.append(samples, now: timestamp)
+        }
+
+        let displayNames = Dictionary(
+            adapters.map { ($0.providerID, $0.displayName) },
+            uniquingKeysWith: { _, latest in latest }
+        )
+        let fired = notifier.loadFired()
+        let pending = ThresholdNotifier.evaluate(
+            usage: okUsage,
+            displayNames: displayNames,
+            fired: fired,
+            now: timestamp
+        )
+        if !pending.isEmpty {
+            await deliver(pending)
+            try? notifier.recordFired(pending.map(\.key), now: timestamp)
+        }
+    }
+
+    /// Triggers `refresh()` only if no refresh has completed yet or the last
+    /// refresh is at least `olderThan` seconds ago.
+    public func refreshIfStale(olderThan: TimeInterval) async {
+        if let lastRefresh, now().timeIntervalSince(lastRefresh) < olderThan {
+            return
+        }
+        await refresh()
+    }
+
+    private enum FetchOutcome: Sendable {
+        case success(providerID: String, usage: ProviderUsage)
+        case failure(providerID: String, message: String)
+    }
+
+    private nonisolated static func errorMessage(for error: any Error) -> String {
+        if let adapterError = error as? AdapterError {
+            switch adapterError {
+            case .parseFailed(let detail),
+                 .binaryUnavailable(let detail),
+                 .commandFailed(let detail):
+                return detail
+            }
+        }
+        return error.localizedDescription
+    }
+}
