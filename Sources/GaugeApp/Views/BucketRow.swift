@@ -34,7 +34,7 @@ struct BucketRow: View {
 
                 Spacer()
 
-                Text("\(bucket.remainingPercent)%")
+                Text("\(bucket.remainingPercent)% remaining")
                     .font(.callout.weight(.medium).monospacedDigit())
                     .foregroundStyle(Theme.numberColor(for: bucket.severity))
             }
