@@ -6,6 +6,9 @@ import SwiftUI
 /// with a refresh header and status/action footer.
 struct PanelView: View {
     @ObservedObject private var coordinator: UsageCoordinator
+    @ObservedObject private var runtime: AppRuntime
+    private let onAdd: () -> Void
+    private let onConnectFile: (String) -> Void
     private let onOpenSettings: (() -> Void)?
     private let onQuit: () -> Void
 
@@ -13,10 +16,16 @@ struct PanelView: View {
 
     init(
         coordinator: UsageCoordinator,
+        runtime: AppRuntime,
+        onAdd: @escaping () -> Void,
+        onConnectFile: @escaping (String) -> Void,
         onOpenSettings: (() -> Void)? = nil,
         onQuit: @escaping () -> Void = { NSApplication.shared.terminate(nil) }
     ) {
         self.coordinator = coordinator
+        self.runtime = runtime
+        self.onAdd = onAdd
+        self.onConnectFile = onConnectFile
         self.onOpenSettings = onOpenSettings
         self.onQuit = onQuit
     }
@@ -24,10 +33,15 @@ struct PanelView: View {
     var body: some View {
         TimelineView(.periodic(from: .now, by: 60)) { context in
             PanelContentView(
+                runtime: runtime,
+                onConnectFile: onConnectFile,
                 states: coordinator.states,
                 lastRefresh: coordinator.lastRefresh,
                 isRefreshing: isRefreshing,
                 now: context.date,
+                discovery: runtime.discovery,
+                onAdd: onAdd,
+                onRescan: runtime.rescan,
                 onRefresh: {
                     isRefreshing = true
                     defer { isRefreshing = false }
@@ -43,18 +57,23 @@ struct PanelView: View {
 /// Pure presentation view backing `PanelView` so `#Preview` blocks can render
 /// static mock states without instantiating a live `UsageCoordinator`.
 struct PanelContentView: View {
+    @State private var showTokens = false
+    @State private var tokenRefresh = 0
+    @State private var showAdd = false
+    var runtime: AppRuntime? = nil
+    var onConnectFile: (String) -> Void = { _ in }
     let states: [String: ProviderState]
     let lastRefresh: Date?
     var isRefreshing: Bool = false
     var now: Date = .now
+    var discovery: AgentDiscovery?
+    var onAdd: () -> Void = {}
+    var onRescan: () -> Void = {}
     var onRefresh: () async -> Void = {}
     var onOpenSettings: (() -> Void)? = nil
     var onQuit: () -> Void = { NSApplication.shared.terminate(nil) }
 
-    @State private var isShowingSettings = false
-    @State private var isHoveringSettingsTrigger = false
-    @State private var isHoveringSettingsPopover = false
-    @State private var hideSettingsTask: Task<Void, Never>?
+    @State private var quickSettings = QuickSettingsAnchor()
 
     private var sortedProviders: [(id: String, state: ProviderState)] {
         states.keys.sorted().compactMap { key in
@@ -74,23 +93,10 @@ struct PanelContentView: View {
         VStack(alignment: .leading, spacing: 12) {
             header
 
-            Divider()
-
-            if sortedProviders.isEmpty {
-                Text("No usage data yet")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .center)
-                    .padding(.vertical, 12)
+            if showAdd, let runtime {
+                AddAgentView(runtime: runtime, onConnectFile: onConnectFile, onDone: { showAdd = false })
             } else {
-                VStack(alignment: .leading, spacing: 12) {
-                    ForEach(Array(sortedProviders.enumerated()), id: \.element.id) { index, entry in
-                        if index > 0 {
-                            Divider()
-                        }
-                        ProviderSection(providerID: entry.id, state: entry.state, now: now)
-                    }
-                }
+                content
             }
 
             Divider()
@@ -102,6 +108,42 @@ struct PanelContentView: View {
         .background(Color(nsColor: .windowBackgroundColor))
     }
 
+    @ViewBuilder
+    private var content: some View {
+            Picker("View", selection: $showTokens) {
+                Text("Limits").tag(false)
+                Text("Activity").tag(true)
+            }
+            .labelsHidden()
+            .pickerStyle(.segmented)
+
+            if showTokens, let discovery {
+                if discovery.tokenIDs.isEmpty {
+                    Text("Use + to connect an agent with local activity.").font(.callout)
+                } else {
+                    TokenUsageView(refresh: tokenRefresh, now: now, discovery: discovery)
+                        .id(discovery)
+                }
+            } else if sortedProviders.isEmpty {
+                Text(discovery?.limitIDs.isEmpty == true ? "No limits enabled. Use + to manage agents." : "Checking limits…")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .center)
+                    .padding(.vertical, 12)
+            } else {
+                limits
+            }
+    }
+
+    private var limits: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            ForEach(Array(sortedProviders.enumerated()), id: \.element.id) { index, entry in
+                if index > 0 { Divider() }
+                ProviderSection(providerID: entry.id, state: entry.state, now: now)
+            }
+        }
+    }
+
     private var header: some View {
         HStack {
             Text("Gauge")
@@ -110,6 +152,22 @@ struct PanelContentView: View {
             Spacer()
 
             Button {
+                showAdd.toggle()
+                onAdd()
+            } label: {
+                Image(systemName: showAdd ? "xmark" : "plus")
+                    .font(.system(size: 13, weight: .medium))
+                    .frame(width: 18, height: 18)
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel("Add agent or harness")
+
+            Button {
+                onRescan()
+                if showTokens && !showAdd {
+                    tokenRefresh += 1
+                    return
+                }
                 Task {
                     await onRefresh()
                 }
@@ -126,35 +184,34 @@ struct PanelContentView: View {
 
     private var footer: some View {
         HStack(spacing: 4) {
-            Text(updatedLabel)
+            Text(showAdd ? "\(discovery?.detected.count ?? 0) agents found" : showTokens ? "Local activity · This Mac" : updatedLabel)
                 .font(.caption2)
                 .foregroundStyle(.tertiary)
 
             Spacer()
 
             Button {
-                hideSettingsTask?.cancel()
-                isShowingSettings.toggle()
+                quickSettings.dismiss()
+                onOpenSettings?()
             } label: {
                 HStack(spacing: 3) {
                     Image(systemName: "gearshape")
                         .font(.system(size: 10))
                     Text("Settings")
                 }
+                .padding(.horizontal, 3)
+                .padding(.vertical, 4)
+                .contentShape(Rectangle())
             }
             .buttonStyle(.borderless)
             .font(.caption2)
-            .foregroundStyle(isShowingSettings ? .primary : .secondary)
-            .onHover { hovering in
-                isHoveringSettingsTrigger = hovering
-                updateSettingsPopoverVisibility()
-            }
-            .popover(isPresented: $isShowingSettings, arrowEdge: .top) {
-                SettingsView()
-                    .onHover { hovering in
-                        isHoveringSettingsPopover = hovering
-                        updateSettingsPopoverVisibility()
-                    }
+            .foregroundStyle(.secondary)
+            .keyboardShortcut(",", modifiers: .command)
+            .accessibilityHint("Open the full settings window")
+            .background {
+                if let runtime {
+                    QuickSettingsHost(anchor: quickSettings, settings: runtime.generalSettings)
+                }
             }
 
             Text("·")
@@ -168,33 +225,96 @@ struct PanelContentView: View {
             .font(.caption2)
             .foregroundStyle(.secondary)
         }
-        .onDisappear {
-            hideSettingsTask?.cancel()
-            isHoveringSettingsTrigger = false
-            isHoveringSettingsPopover = false
-            isShowingSettings = false
+        .onDisappear { quickSettings.dismiss() }
+    }
+}
+
+private struct QuickSettingsHost: NSViewRepresentable {
+    let anchor: QuickSettingsAnchor
+    let settings: GeneralSettings
+
+    func makeNSView(context: Context) -> QuickSettingsAnchor { anchor }
+    func updateNSView(_ view: QuickSettingsAnchor, context: Context) { view.settings = settings }
+    static func dismantleNSView(_ view: QuickSettingsAnchor, coordinator: ()) { view.dismiss() }
+}
+
+/// An application-defined popover leaves the underlying Settings button clickable
+/// even when the pointer has already lingered long enough to show quick settings.
+private final class QuickSettingsAnchor: NSView {
+    weak var settings: GeneralSettings?
+    private let popover = NSPopover()
+    private var pending: Task<Void, Never>?
+    private var pointerArea: NSTrackingArea?
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let pointerArea { removeTrackingArea(pointerArea) }
+        let area = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+                                  owner: self, userInfo: nil)
+        addTrackingArea(area)
+        pointerArea = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        guard !popover.isShown, NSEvent.pressedMouseButtons == 0 else { return }
+        pending?.cancel()
+        pending = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(300))
+            guard !Task.isCancelled, let self, let settings, window?.isVisible == true,
+                  containsPointer, NSEvent.pressedMouseButtons == 0 else { return }
+            popover.behavior = .applicationDefined
+            popover.animates = false
+            popover.contentViewController = NSHostingController(
+                rootView: GeneralSettingsView(settings: settings, compact: true)
+            )
+            popover.show(relativeTo: bounds, of: self, preferredEdge: .minY)
+            // Crossing the window boundary can lose exit events. Check both
+            // surfaces while visible and allow time to cross the arrow gap.
+            var lastInside = ContinuousClock.now
+            while !Task.isCancelled, popover.isShown {
+                guard window?.isVisible == true else { break }
+                let panel = popover.contentViewController?.view.window
+                if containsPointer || panel?.frame.insetBy(dx: -4, dy: -4).contains(NSEvent.mouseLocation) == true {
+                    lastInside = .now
+                } else if lastInside.duration(to: .now) >= .milliseconds(250) {
+                    break
+                }
+                try? await Task.sleep(for: .milliseconds(50))
+            }
+            if !Task.isCancelled { dismiss() }
         }
     }
 
-    private func updateSettingsPopoverVisibility() {
-        hideSettingsTask?.cancel()
-        if isHoveringSettingsTrigger || isHoveringSettingsPopover {
-            isShowingSettings = true
-        } else {
-            hideSettingsTask = Task { @MainActor in
-                try? await Task.sleep(for: .milliseconds(180))
-                guard !Task.isCancelled else { return }
-                if !isHoveringSettingsTrigger && !isHoveringSettingsPopover {
-                    isShowingSettings = false
-                }
-            }
-        }
+    override func mouseExited(with event: NSEvent) {
+        if !popover.isShown { pending?.cancel() }
+    }
+
+    private var containsPointer: Bool {
+        guard let window else { return false }
+        return bounds.contains(convert(window.mouseLocationOutsideOfEventStream, from: nil))
+    }
+
+    func dismiss() {
+        pending?.cancel()
+        pending = nil
+        popover.close()
+        popover.contentViewController = nil
     }
 }
 
 private enum PanelPreviewFixtures {
     static func normal(now: Date) -> [String: ProviderState] {
         [
+            "codex": .ok(ProviderUsage(
+                providerID: "codex",
+                groups: [BucketGroup(name: nil, buckets: [
+                    Bucket(id: "primary", label: "5 hours", remainingFraction: 0.72, resetsAt: now.addingTimeInterval(7200)),
+                    Bucket(id: "secondary", label: "Weekly", remainingFraction: 0.43, resetsAt: now.addingTimeInterval(259200)),
+                ])],
+                fetchedAt: now
+            )),
             "claude": .ok(ProviderUsage(
                 providerID: "claude",
                 groups: [

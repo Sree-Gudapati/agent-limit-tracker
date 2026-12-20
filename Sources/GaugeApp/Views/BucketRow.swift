@@ -1,13 +1,6 @@
 import GaugeCore
 import SwiftUI
 
-extension Bucket {
-    /// Rounded whole-percent remaining value used consistently across panel and menu bar views.
-    var remainingPercent: Int {
-        Int((remainingFraction * 100).rounded())
-    }
-}
-
 /// Displays a single quota bucket with its label, severity-coloured percentage,
 /// horizontal `GradientBar`, and optional reset timestamp line.
 struct BucketRow: View {

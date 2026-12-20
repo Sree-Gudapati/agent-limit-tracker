@@ -12,7 +12,11 @@ public struct BinaryResolver: Sendable {
     /// Full paths to specific binaries known to live at a fixed location.
     private static let knownBinaryPaths: [String] = [
         "~/.gemini/bin/agy",
+        "~/.local/bin/agy",
+        "~/.local/bin/opencode",
+        "~/.opencode/bin/opencode",
         "~/.local/bin/claude",
+        "~/.local/bin/codex",
         "~/.claude/local/claude",
     ]
 
@@ -58,7 +62,7 @@ public struct BinaryResolver: Sendable {
     public func resolve(_ name: String) throws -> URL {
         if let overridePath = overrides[name] {
             let expanded = (overridePath as NSString).expandingTildeInPath
-            if fileManager.isExecutableFile(atPath: expanded) {
+            if isExecutable(expanded) {
                 return URL(fileURLWithPath: expanded)
             }
         }
@@ -66,12 +70,18 @@ public struct BinaryResolver: Sendable {
         for path in searchPaths {
             let expanded = (path as NSString).expandingTildeInPath
             let candidate = candidatePath(forEntry: expanded, name: name)
-            if fileManager.isExecutableFile(atPath: candidate) {
+            if isExecutable(candidate) {
                 return URL(fileURLWithPath: candidate)
             }
         }
 
         throw ResolveError.notFound(name)
+    }
+
+    private func isExecutable(_ path: String) -> Bool {
+        var directory: ObjCBool = false
+        return fileManager.fileExists(atPath: path, isDirectory: &directory)
+            && !directory.boolValue && fileManager.isExecutableFile(atPath: path)
     }
 
     /// `entry` may already point to a specific binary (e.g. `~/.local/bin/claude`)

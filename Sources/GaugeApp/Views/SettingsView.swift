@@ -2,134 +2,173 @@ import GaugeCore
 import SwiftUI
 import UserNotifications
 
-/// Compact settings view matching `PanelView`'s popover aesthetic.
-/// Used both in the hover-triggered footer popover and in the `Settings` scene.
 struct SettingsView: View {
-    @State private var launchAtLogin = LoginItemManager.isEnabled
-    @State private var preferences = NotificationPreferencesStore.load()
-    @State private var notificationStatus: NotificationStatus = .checking
-    @State private var testFeedback: TestFeedback?
-    @State private var isSendingTest = false
+    @EnvironmentObject private var runtime: AppRuntime
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text("Settings")
-                    .font(.subheadline.weight(.semibold))
-                Spacer()
-                Text(notificationStatus.shortLabel)
-                    .font(.caption2)
-                    .foregroundStyle(notificationStatus.isDenied ? Theme.critical : .secondary)
+        TabView(selection: $runtime.showAgents) {
+            GeneralSettingsView(settings: runtime.generalSettings, compact: false)
+                .tabItem { Label("General", systemImage: "gearshape") }.tag(false)
+            AgentSettingsView()
+                .tabItem { Label("Agents", systemImage: "cpu") }.tag(true)
+        }
+        .frame(width: 460, height: runtime.showAgents ? 560 : 380)
+    }
+}
+
+/// Both presentations can be visible at once. Keep a single live copy of their settings.
+@MainActor
+final class GeneralSettings: ObservableObject {
+    @Published var launchAtLogin = LoginItemManager.isEnabled
+    @Published var preferences = NotificationPreferencesStore.load()
+    @Published fileprivate var notificationStatus: NotificationStatus = .checking
+}
+
+struct GeneralSettingsView: View {
+    @ObservedObject var settings: GeneralSettings
+    let compact: Bool
+    @State private var testFeedback: TestFeedback?
+    @State private var isSendingTest = false
+    private var preferences: NotificationPreferences { settings.preferences }
+    private var notificationStatus: NotificationStatus { settings.notificationStatus }
+    private var labelFont: Font { compact ? .caption : .body }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: compact ? 10 : 16) {
+            if compact {
+                HStack {
+                    Text("Settings").font(.subheadline.weight(.semibold))
+                    Spacer()
+                    permissionLabel
+                }
+                Divider()
             }
 
-            Divider()
-
             Toggle(isOn: Binding(
-                get: { launchAtLogin },
+                get: { settings.launchAtLogin },
                 set: { enabled in
-                    launchAtLogin = enabled
+                    settings.launchAtLogin = enabled
                     LoginItemManager.setEnabled(enabled)
                 }
             )) {
                 Text("Launch at login")
-                    .font(.caption)
+                    .font(labelFont)
             }
             .toggleStyle(.switch)
-            .controlSize(.mini)
+            .controlSize(compact ? .mini : .regular)
+            .settingsGroup(compact: compact)
 
-            Divider()
+            if compact { Divider() }
 
-            VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: compact ? 8 : 12) {
                 HStack {
                     Text("Notifications")
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(.secondary)
+                        .font(compact ? .caption.weight(.medium) : .headline)
+                        .foregroundStyle(compact ? .secondary : .primary)
                     Spacer()
+                    if !compact { permissionLabel }
                     if notificationStatus.canRequest {
                         Button("Request") {
                             Task {
                                 let status = await NotificationManager.requestAuthorization()
-                                notificationStatus = NotificationStatus(status)
+                                settings.notificationStatus = NotificationStatus(status)
                                 testFeedback = nil
                             }
                         }
                         .buttonStyle(.bordered)
-                        .controlSize(.mini)
+                        .controlSize(compact ? .mini : .small)
                     } else if notificationStatus.isDenied {
                         Button("Open Settings") {
                             NotificationManager.openSystemSettings()
                         }
                         .buttonStyle(.bordered)
-                        .controlSize(.mini)
+                        .controlSize(compact ? .mini : .small)
                     }
                 }
 
-                Toggle(isOn: binding(\.isEnabled)) {
-                    Text("Enable alerts")
-                        .font(.caption)
+                VStack(alignment: .leading, spacing: compact ? 8 : 12) {
+                    Toggle("Enable alerts", isOn: binding(\.isEnabled))
+                        .font(labelFont)
+                        .toggleStyle(.switch)
+                        .controlSize(compact ? .mini : .regular)
+                    if !compact { Divider() }
+                    thresholds
                 }
-                .toggleStyle(.switch)
-                .controlSize(.mini)
-
-                VStack(alignment: .leading, spacing: 6) {
-                    thresholdRow(
-                        title: "Warning",
-                        color: Theme.warning,
-                        isOn: binding(\.warningEnabled),
-                        percent: warningPercent,
-                        binding: warningPercentBinding,
-                        range: (criticalPercent + 5)...95
-                    )
-
-                    thresholdRow(
-                        title: "Critical",
-                        color: Theme.critical,
-                        isOn: binding(\.criticalEnabled),
-                        percent: criticalPercent,
-                        binding: criticalPercentBinding,
-                        range: 5...(warningPercent - 5)
-                    )
-                }
-                .disabled(!preferences.isEnabled)
-                .opacity(preferences.isEnabled ? 1 : 0.5)
-
-                HStack(spacing: 8) {
-                    Button {
-                        Task {
-                            isSendingTest = true
-                            let result = await NotificationManager.sendTestNotification()
-                            testFeedback = TestFeedback(result)
-                            isSendingTest = false
-                            let status = await NotificationManager.authorizationStatus()
-                            notificationStatus = NotificationStatus(status)
-                        }
-                    } label: {
-                        Text(isSendingTest ? "Sending…" : "Test alert")
-                            .font(.caption2)
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.mini)
-                    .disabled(isSendingTest)
-
-                    if let testFeedback {
-                        Text(testFeedback.message)
-                            .font(.caption2)
-                            .foregroundStyle(testFeedback.isError ? Theme.critical : .secondary)
-                            .lineLimit(1)
-                    }
-                }
-                .padding(.top, 2)
+                .settingsGroup(compact: compact)
+                testAlert
             }
         }
-        .padding(12)
-        .frame(width: 270)
+        .padding(compact ? 12 : 20)
+        .frame(width: compact ? 270 : nil)
+        .frame(maxWidth: compact ? nil : .infinity, maxHeight: compact ? nil : .infinity, alignment: .topLeading)
         .background(Color(nsColor: .windowBackgroundColor))
-        .task {
-            launchAtLogin = LoginItemManager.isEnabled
-            preferences = NotificationPreferencesStore.load()
-            let status = await NotificationManager.authorizationStatus()
-            notificationStatus = NotificationStatus(status)
+        .task { await refreshStatus() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            Task { await refreshStatus() }
         }
+    }
+
+    private func refreshStatus() async {
+        settings.launchAtLogin = LoginItemManager.isEnabled
+        let status = await NotificationManager.authorizationStatus()
+        if !Task.isCancelled { settings.notificationStatus = NotificationStatus(status) }
+    }
+
+    private var permissionLabel: some View {
+        Text(notificationStatus.shortLabel)
+            .font(compact ? .caption2 : .callout)
+            .foregroundStyle(notificationStatus.isDenied ? Theme.critical : .secondary)
+    }
+
+    private var thresholds: some View {
+        VStack(alignment: .leading, spacing: compact ? 6 : 10) {
+            thresholdRow(
+                title: "Warning",
+                color: Theme.warning,
+                isOn: binding(\.warningEnabled),
+                percent: warningPercent,
+                binding: warningPercentBinding,
+                range: (criticalPercent + 5)...95
+            )
+            thresholdRow(
+                title: "Critical",
+                color: Theme.critical,
+                isOn: binding(\.criticalEnabled),
+                percent: criticalPercent,
+                binding: criticalPercentBinding,
+                range: 5...(warningPercent - 5)
+            )
+        }
+        .disabled(!preferences.isEnabled)
+        .opacity(preferences.isEnabled ? 1 : 0.5)
+    }
+
+    private var testAlert: some View {
+        HStack(spacing: 8) {
+            Button {
+                Task {
+                    isSendingTest = true
+                    let result = await NotificationManager.sendTestNotification()
+                    testFeedback = TestFeedback(result)
+                    isSendingTest = false
+                    await refreshStatus()
+                }
+            } label: {
+                Text(isSendingTest ? "Sending…" : compact ? "Test alert" : "Send test alert")
+                    .font(compact ? .caption2 : .body)
+            }
+            .buttonStyle(.bordered)
+            .controlSize(compact ? .mini : .regular)
+            .disabled(isSendingTest)
+
+            if let testFeedback {
+                Text(testFeedback.message)
+                    .font(compact ? .caption2 : .callout)
+                    .foregroundStyle(testFeedback.isError ? Theme.critical : .secondary)
+                    .lineLimit(1)
+            }
+        }
+        .padding(.top, 2)
     }
 
     private func thresholdRow(
@@ -147,23 +186,23 @@ struct SettingsView: View {
                         .fill(color)
                         .frame(width: 6, height: 6)
                     Text(title)
-                        .font(.caption)
+                        .font(labelFont)
                 }
             }
             .toggleStyle(.checkbox)
-            .controlSize(.small)
+            .controlSize(compact ? .small : .regular)
 
             Spacer()
 
             HStack(spacing: 4) {
                 Text("\(percent)%")
-                    .font(.caption.monospacedDigit())
+                    .font(labelFont.monospacedDigit())
                     .foregroundStyle(.secondary)
-                    .frame(width: 30, alignment: .trailing)
+                    .frame(width: compact ? 30 : 40, alignment: .trailing)
 
-                Stepper("", value: binding, in: range, step: 5)
+                Stepper("\(title) threshold", value: binding, in: range, step: 5)
                     .labelsHidden()
-                    .controlSize(.mini)
+                    .controlSize(compact ? .mini : .regular)
             }
             .disabled(!isOn.wrappedValue)
             .opacity(isOn.wrappedValue ? 1 : 0.45)
@@ -217,8 +256,18 @@ struct SettingsView: View {
             warningThreshold: updated.warningThreshold,
             criticalThreshold: updated.criticalThreshold
         )
-        preferences = updated
+        settings.preferences = updated
         NotificationPreferencesStore.save(updated)
+    }
+}
+
+private extension View {
+    @ViewBuilder func settingsGroup(compact: Bool) -> some View {
+        if compact {
+            self
+        } else {
+            GroupBox { self.frame(maxWidth: .infinity, alignment: .leading).padding(6) }
+        }
     }
 }
 
@@ -247,7 +296,7 @@ private struct TestFeedback {
     }
 }
 
-private enum NotificationStatus {
+fileprivate enum NotificationStatus {
     case checking
     case status(UNAuthorizationStatus)
     case unsupported
@@ -300,11 +349,11 @@ private enum NotificationStatus {
 }
 
 #Preview("SettingsView · Light") {
-    SettingsView()
+    SettingsView().environmentObject(AppRuntime())
         .preferredColorScheme(.light)
 }
 
 #Preview("SettingsView · Dark") {
-    SettingsView()
+    SettingsView().environmentObject(AppRuntime())
         .preferredColorScheme(.dark)
 }

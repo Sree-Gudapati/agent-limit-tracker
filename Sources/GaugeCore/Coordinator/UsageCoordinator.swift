@@ -14,7 +14,8 @@ public final class UsageCoordinator: ObservableObject {
     @Published public private(set) var states: [String: ProviderState] = [:]
     @Published public private(set) var lastRefresh: Date?
 
-    private let adapters: [UsageAdapter]
+    private var adapters: [UsageAdapter]
+    private var generation = 0
     private let cache: UsageCache
     private let sampleLog: SampleLog
     private let notifier: ThresholdNotifier
@@ -39,9 +40,21 @@ public final class UsageCoordinator: ObservableObject {
         self.deliver = deliver
         self.notificationPreferences = notificationPreferences
         self.now = now
-        self.states = cache.load().mapValues { usage in
+        let active = Set(adapters.map(\.providerID))
+        self.states = cache.load().filter { active.contains($0.key) }.mapValues { usage in
             .failed(message: "Loading…", lastGood: usage)
         }
+    }
+
+    /// Stop old requests and hide removed agents before starting the next refresh.
+    public func replaceAdapters(_ next: [UsageAdapter]) {
+        generation += 1
+        inFlightRefresh?.cancel()
+        inFlightRefresh = nil
+        adapters = next
+        let active = Set(next.map(\.providerID))
+        states = states.filter { active.contains($0.key) }
+        lastRefresh = nil
     }
 
     /// Fetches all configured adapters concurrently, updates published states,
@@ -53,9 +66,11 @@ public final class UsageCoordinator: ObservableObject {
             return
         }
 
+        let current = generation
         let task = Task { @MainActor [weak self] in
             guard let self else { return }
-            defer { self.inFlightRefresh = nil }
+            defer { if self.generation == current { self.inFlightRefresh = nil } }
+            guard !Task.isCancelled else { return }
             await self.performRefresh()
         }
         inFlightRefresh = task

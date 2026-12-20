@@ -6,6 +6,7 @@ import SwiftUI
 enum Theme {
     /// Claude brand orange (`#D97757`).
     static let claude = Color(hex: 0xD97757)
+    static let codex = Color(lightHex: 0x000000, darkHex: 0xFFFFFF)
 
     /// Antigravity sweep gradient stops (`#FF9A2B`, `#FF4E6A`, `#8B5CF6`, `#3B82F6`, `#22C55E`).
     static let antigravityStops: [Color] = [
