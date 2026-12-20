@@ -22,15 +22,31 @@ public enum CommandError: Error, Equatable {
 }
 
 /// `CommandRunner` backed by `Foundation.Process`.
+///
+/// Runs child processes in an isolated working directory so CLIs like `claude` and
+/// `agy` do not inherit the GUI app's working directory and scan protected user
+/// folders (Desktop, Documents, Downloads), which macOS TCC attributes to Gauge.
 public struct ProcessRunner: CommandRunner {
-    public init() {}
+    private let workingDirectory: URL
+
+    public init(workingDirectory: URL = Self.defaultWorkingDirectory()) {
+        self.workingDirectory = workingDirectory
+    }
+
+    public static func defaultWorkingDirectory() -> URL {
+        FileManager.default.temporaryDirectory
+            .appendingPathComponent("gauge-runner-cwd", isDirectory: true)
+    }
 
     public func run(executable: URL, arguments: [String], timeout: Duration) async throws -> String {
         try Task.checkCancellation()
 
+        try? FileManager.default.createDirectory(at: workingDirectory, withIntermediateDirectories: true)
+
         let process = Process()
         process.executableURL = executable
         process.arguments = arguments
+        process.currentDirectoryURL = workingDirectory
 
         let stdoutPipe = Pipe()
         let stderrPipe = Pipe()
