@@ -44,11 +44,11 @@ struct RingView: View {
     @ViewBuilder
     private var activeArc: some View {
         switch provider {
-        case "claude":
+        case "claude", "codex":
             Circle()
                 .trim(from: 0, to: clampedFraction)
                 .stroke(
-                    Theme.claude,
+                    provider == "codex" ? Theme.codex : Theme.claude,
                     style: StrokeStyle(lineWidth: lineWidth, lineCap: .round)
                 )
         case "antigravity":
@@ -72,6 +72,8 @@ struct RingView: View {
         switch provider {
         case "claude":
             Theme.claude.opacity(0.20)
+        case "codex":
+            Theme.codex.opacity(0.20)
         case "antigravity":
             Color.primary.opacity(0.15)
         default:

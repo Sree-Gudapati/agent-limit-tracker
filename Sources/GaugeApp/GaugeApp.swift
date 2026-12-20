@@ -8,6 +8,9 @@ import UserNotifications
 enum DefaultsKey {
     static let claudeBinaryOverride = "claudeBinaryOverride"
     static let agyBinaryOverride = "agyBinaryOverride"
+    static let codexBinaryOverride = "codexBinaryOverride"
+    static let disabledAgents = "disabledAgents"
+    static let localAgents = "localAgents"
     static let hasRequestedNotificationAuth = "hasRequestedNotificationAuth"
     static let launchAtLogin = "launchAtLogin"
 }
@@ -18,43 +21,45 @@ struct GaugeApp: App {
 
     var body: some Scene {
         MenuBarExtra {
-            PanelContainerView(coordinator: runtime.coordinator)
+            PanelContainerView(coordinator: runtime.coordinator, runtime: runtime)
         } label: {
-            MenuBarLabelView(coordinator: runtime.coordinator)
+            MenuBarLabel(coordinator: runtime.coordinator)
         }
         .menuBarExtraStyle(.window)
 
         Settings {
             SettingsView()
+                .environmentObject(runtime)
         }
-    }
-}
-
-/// Observes `UsageCoordinator` directly so `MenuBarLabel` re-renders whenever
-/// `coordinator.states` changes (SwiftUI does not cascade nested `ObservableObject` updates).
-private struct MenuBarLabelView: View {
-    @ObservedObject var coordinator: UsageCoordinator
-
-    var body: some View {
-        MenuBarLabel(states: coordinator.states)
     }
 }
 
 /// Wraps `PanelView` with panel-open staleness refresh and Settings window activation.
 private struct PanelContainerView: View {
     @ObservedObject var coordinator: UsageCoordinator
+    @ObservedObject var runtime: AppRuntime
     @Environment(\.openSettings) private var openSettings
 
     var body: some View {
         PanelView(
             coordinator: coordinator,
+            runtime: runtime,
+            onAdd: { runtime.rescan() },
+            onConnectFile: { name in
+                runtime.draftHarnessName = name
+                runtime.showAgents = true
+                NSApp.activate()
+                openSettings()
+            },
             onOpenSettings: {
+                runtime.showAgents = false
                 NSApp.activate()
                 openSettings()
             }
         )
         .background(
             WindowKeyObserver {
+                runtime.rescan()
                 Task {
                     await coordinator.refreshIfStale(olderThan: 60)
                 }
@@ -144,6 +149,10 @@ final class AppRuntime: ObservableObject {
     static let pollTolerance: Duration = .seconds(15)
 
     let coordinator: UsageCoordinator
+    @Published private(set) var discovery: AgentDiscovery
+    @Published var showAgents = false
+    /// Set by the panel's Add page to open the custom-harness form, prefilled with this name.
+    @Published var draftHarnessName: String?
 
     private let defaults: UserDefaults
     private var hasStarted = false
@@ -153,7 +162,9 @@ final class AppRuntime: ObservableObject {
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
-        self.coordinator = Self.makeCoordinator(defaults: defaults)
+        let agents = Self.discover(defaults)
+        self.discovery = agents
+        self.coordinator = Self.makeCoordinator(agents)
 
         launchObserver = NotificationCenter.default.addObserver(
             forName: NSApplication.didFinishLaunchingNotification,
@@ -198,6 +209,7 @@ final class AppRuntime: ObservableObject {
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
+                self?.rescan()
                 await self?.coordinator.refresh()
             }
         }
@@ -212,33 +224,65 @@ final class AppRuntime: ObservableObject {
             while !Task.isCancelled {
                 try? await Task.sleep(for: Self.pollInterval, tolerance: Self.pollTolerance)
                 guard !Task.isCancelled else { break }
+                self.rescan()
                 await self.coordinator.refresh()
             }
         }
     }
 
-    private static func makeCoordinator(defaults: UserDefaults) -> UsageCoordinator {
-        let resolver = makeResolver(defaults: defaults)
-        let runner = ProcessRunner()
+    private static func discover(_ defaults: UserDefaults) -> AgentDiscovery {
+        let data = defaults.data(forKey: DefaultsKey.localAgents) ?? Data()
+        let local = (try? JSONDecoder().decode([LocalAgent].self, from: data)) ?? []
+        return AgentDiscovery(resolver: makeResolver(defaults: defaults),
+                              disabled: Set(defaults.stringArray(forKey: DefaultsKey.disabledAgents) ?? []),
+                              local: local)
+    }
 
-        let adapters: [UsageAdapter] = [
-            ClaudeAdapter(
-                runner: runner,
-                resolveExecutable: { try resolver.resolve("claude") }
-            ),
-            AntigravityAdapter(
-                runner: runner,
-                resolveExecutable: { try resolver.resolve("agy") }
-            ),
-        ]
+    func rescan() {
+        let next = Self.discover(defaults)
+        guard next != discovery else { return }
+        discovery = next
+        coordinator.replaceAdapters(next.adapters())
+        Task { await coordinator.refresh() }
+    }
 
+    func setEnabled(_ enabled: Bool, id: String) {
+        var disabled = discovery.disabled
+        if enabled { disabled.remove(id) } else { disabled.insert(id) }
+        defaults.set(Array(disabled), forKey: DefaultsKey.disabledAgents)
+        rescan()
+    }
+
+    func setExecutable(_ url: URL?, for id: String) {
+        guard let command = AgentDiscovery.commands[id] else { return }
+        defaults.set(url?.path, forKey: command + "BinaryOverride")
+        setEnabled(true, id: id)
+    }
+
+    func add(_ agent: LocalAgent) throws {
+        let names = AgentDiscovery.commands.keys.map(ProviderDisplay.displayName) + discovery.local.map(\.name)
+        if names.contains(where: { $0.caseInsensitiveCompare(agent.name) == .orderedSame }) ||
+            discovery.local.contains(where: { $0.file == agent.file }) {
+            throw CocoaError(.fileWriteFileExists)
+        }
+        defaults.set(try JSONEncoder().encode(discovery.local + [agent]), forKey: DefaultsKey.localAgents)
+        setEnabled(true, id: agent.id)
+    }
+
+    func remove(_ agent: LocalAgent) {
+        let remaining = discovery.local.filter { $0.id != agent.id }
+        defaults.set(try? JSONEncoder().encode(remaining), forKey: DefaultsKey.localAgents)
+        setEnabled(true, id: agent.id)
+    }
+
+    private static func makeCoordinator(_ agents: AgentDiscovery) -> UsageCoordinator {
         let supportDirectory = applicationSupportDirectory()
         let cache = UsageCache(directory: supportDirectory)
         let sampleLog = SampleLog(directory: supportDirectory)
         let notifier = ThresholdNotifier(directory: supportDirectory)
 
         return UsageCoordinator(
-            adapters: adapters,
+            adapters: agents.adapters(),
             cache: cache,
             sampleLog: sampleLog,
             notifier: notifier,
@@ -256,6 +300,8 @@ final class AppRuntime: ObservableObject {
         if let path = trimmedNonEmpty(defaults.string(forKey: DefaultsKey.agyBinaryOverride)) {
             overrides["agy"] = path
         }
+        overrides["codex"] = trimmedNonEmpty(defaults.string(forKey: DefaultsKey.codexBinaryOverride))
+        overrides["opencode"] = trimmedNonEmpty(defaults.string(forKey: "opencodeBinaryOverride"))
         return BinaryResolver(overrides: overrides)
     }
 
@@ -266,7 +312,7 @@ final class AppRuntime: ObservableObject {
         return trimmed
     }
 
-    private static func applicationSupportDirectory(fileManager: FileManager = .default) -> URL {
+    nonisolated static func applicationSupportDirectory(fileManager: FileManager = .default) -> URL {
         let baseURL = fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? fileManager.temporaryDirectory
         let folderName = Bundle.main.bundleIdentifier ?? "Gauge"

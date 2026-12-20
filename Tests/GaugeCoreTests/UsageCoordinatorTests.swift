@@ -665,7 +665,7 @@ private func makeUsage(
 }
 
 @MainActor
-@Test func initSeedsStatesFromCacheAsLoadingWithLastGood() async throws {
+@Test func initSeedsOnlyEnabledStatesFromCacheAsLoadingWithLastGood() async throws {
     let dir = try makeTempDirectory()
     defer { try? FileManager.default.removeItem(at: dir) }
 
@@ -676,10 +676,10 @@ private func makeUsage(
         fetchedAt: now.addingTimeInterval(-300)
     )
     let cache = UsageCache(directory: dir)
-    try cache.save(["claude": cachedClaude])
+    try cache.save(["claude": cachedClaude, "disabled": cachedClaude])
 
     let coordinator = UsageCoordinator(
-        adapters: [],
+        adapters: [StubAdapter(providerID: "claude") { cachedClaude }],
         cache: cache,
         sampleLog: SampleLog(directory: dir),
         notifier: ThresholdNotifier(directory: dir),
@@ -688,10 +688,13 @@ private func makeUsage(
     )
 
     #expect(coordinator.lastRefresh == nil)
+    #expect(coordinator.states["disabled"] == nil)
     if case .failed(let message, let lastGood) = coordinator.states["claude"] {
         #expect(message == "Loading…")
         #expect(lastGood == cachedClaude)
     } else {
         Issue.record("expected claude state seeded as .failed(loading, lastGood), got \(String(describing: coordinator.states["claude"]))")
     }
+    coordinator.replaceAdapters([])
+    #expect(coordinator.states.isEmpty)
 }

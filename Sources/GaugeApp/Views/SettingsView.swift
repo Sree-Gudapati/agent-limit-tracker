@@ -1,12 +1,22 @@
 import SwiftUI
 import UserNotifications
 
-/// Minimal settings view exposing launch-at-login and read-only notification authorization status.
 struct SettingsView: View {
+    @EnvironmentObject private var runtime: AppRuntime
     @State private var launchAtLogin = LoginItemManager.isEnabled
     @State private var notificationStatus: NotificationStatus = .checking
 
     var body: some View {
+        TabView(selection: $runtime.showAgents) {
+            general
+                .tabItem { Label("General", systemImage: "gearshape") }.tag(false)
+            AgentSettingsView()
+                .tabItem { Label("Agents", systemImage: "cpu") }.tag(true)
+        }
+        .frame(width: 460, height: runtime.showAgents ? 560 : 200)
+    }
+
+    private var general: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("Gauge Settings")
                 .font(.title2.weight(.semibold))
@@ -27,7 +37,6 @@ struct SettingsView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .padding(20)
-        .frame(width: 380, height: 160)
         .task {
             launchAtLogin = LoginItemManager.isEnabled
             let status = await NotificationManager.authorizationStatus()
@@ -82,11 +91,11 @@ private enum NotificationStatus {
 }
 
 #Preview("SettingsView · Light") {
-    SettingsView()
+    SettingsView().environmentObject(AppRuntime())
         .preferredColorScheme(.light)
 }
 
 #Preview("SettingsView · Dark") {
-    SettingsView()
+    SettingsView().environmentObject(AppRuntime())
         .preferredColorScheme(.dark)
 }

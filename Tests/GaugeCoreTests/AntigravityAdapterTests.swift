@@ -36,30 +36,30 @@ private actor StubCommandRunner: CommandRunner {
     let groups = try AntigravityAdapter.parse(json: fixtureData("agy-usage"))
     #expect(groups.count == 1)
     #expect(groups[0].name == "Gemini Models")
-    #expect(groups[0].buckets.map(\.id) == ["gemini-weekly", "gemini-5h"])
-    #expect(abs(groups[0].buckets[0].remainingFraction - 0.8568445444107056) < 1e-12)
-    #expect(abs(groups[0].buckets[1].remainingFraction - 0.8510462641716003) < 1e-12)
+    #expect(groups[0].buckets.map(\.id) == ["gemini-5h", "gemini-weekly"])
+    #expect(abs(groups[0].buckets[0].remainingFraction - 0.8510462641716003) < 1e-12)
+    #expect(abs(groups[0].buckets[1].remainingFraction - 0.8568445444107056) < 1e-12)
 }
 
 @Test func parsesIso8601ResetTimes() throws {
     let groups = try AntigravityAdapter.parse(json: fixtureData("agy-usage"))
-    #expect(groups[0].buckets[0].resetsAt == utcDate(year: 2026, month: 12, day: 26, hour: 4, minute: 55, second: 55))
-    #expect(groups[0].buckets[1].resetsAt == utcDate(year: 2026, month: 12, day: 19, hour: 14, minute: 55, second: 55))
+    #expect(groups[0].buckets[0].resetsAt == utcDate(year: 2026, month: 12, day: 19, hour: 14, minute: 55, second: 55))
+    #expect(groups[0].buckets[1].resetsAt == utcDate(year: 2026, month: 12, day: 26, hour: 4, minute: 55, second: 55))
 }
 
 @Test func preservesAllGroupsNotJustFirst() throws {
     let groups = try AntigravityAdapter.parse(json: fixtureData("agy-usage-multigroup"))
     #expect(groups.count == 2)
     #expect(groups.map(\.name) == ["Gemini Models", "Claude Models"])
-    #expect(groups[0].buckets.map(\.id) == ["gemini-weekly", "gemini-5h"])
-    #expect(groups[1].buckets.map(\.id) == ["claude-weekly", "claude-5h"])
-    #expect(abs(groups[1].buckets[0].remainingFraction - 0.428422) < 1e-9)
-    #expect(abs(groups[1].buckets[1].remainingFraction - 0.425523) < 1e-9)
+    #expect(groups[0].buckets.map(\.id) == ["gemini-5h", "gemini-weekly"])
+    #expect(groups[1].buckets.map(\.id) == ["claude-5h", "claude-weekly"])
+    #expect(abs(groups[1].buckets[0].remainingFraction - 0.425523) < 1e-9)
+    #expect(abs(groups[1].buckets[1].remainingFraction - 0.428422) < 1e-9)
 }
 
 @Test func mapsWindowToHumanLabelWithRawFallback() throws {
     let groups = try AntigravityAdapter.parse(json: fixtureData("agy-usage"))
-    #expect(groups[0].buckets.map(\.label) == ["This week", "5 hours"])
+    #expect(groups[0].buckets.map(\.label) == ["5 hours", "This week"])
 
     let unknownWindowJSON = Data("""
     {
@@ -162,7 +162,7 @@ private actor StubCommandRunner: CommandRunner {
     let usage = try await adapter.fetch()
     #expect(usage.providerID == "antigravity")
     #expect(usage.groups.count == 1)
-    #expect(usage.groups[0].buckets.map(\.id) == ["gemini-weekly", "gemini-5h"])
+    #expect(usage.groups[0].buckets.map(\.id) == ["gemini-5h", "gemini-weekly"])
 
     let calls = await runner.recordedCalls
     #expect(calls.count == 1)

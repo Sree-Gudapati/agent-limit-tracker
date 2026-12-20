@@ -6,6 +6,9 @@ import SwiftUI
 /// with a refresh header and status/action footer.
 struct PanelView: View {
     @ObservedObject private var coordinator: UsageCoordinator
+    @ObservedObject private var runtime: AppRuntime
+    private let onAdd: () -> Void
+    private let onConnectFile: (String) -> Void
     private let onOpenSettings: (() -> Void)?
     private let onQuit: () -> Void
 
@@ -13,10 +16,16 @@ struct PanelView: View {
 
     init(
         coordinator: UsageCoordinator,
+        runtime: AppRuntime,
+        onAdd: @escaping () -> Void,
+        onConnectFile: @escaping (String) -> Void,
         onOpenSettings: (() -> Void)? = nil,
         onQuit: @escaping () -> Void = { NSApplication.shared.terminate(nil) }
     ) {
         self.coordinator = coordinator
+        self.runtime = runtime
+        self.onAdd = onAdd
+        self.onConnectFile = onConnectFile
         self.onOpenSettings = onOpenSettings
         self.onQuit = onQuit
     }
@@ -24,10 +33,15 @@ struct PanelView: View {
     var body: some View {
         TimelineView(.periodic(from: .now, by: 60)) { context in
             PanelContentView(
+                runtime: runtime,
+                onConnectFile: onConnectFile,
                 states: coordinator.states,
                 lastRefresh: coordinator.lastRefresh,
                 isRefreshing: isRefreshing,
                 now: context.date,
+                discovery: runtime.discovery,
+                onAdd: onAdd,
+                onRescan: runtime.rescan,
                 onRefresh: {
                     isRefreshing = true
                     defer { isRefreshing = false }
@@ -43,10 +57,18 @@ struct PanelView: View {
 /// Pure presentation view backing `PanelView` so `#Preview` blocks can render
 /// static mock states without instantiating a live `UsageCoordinator`.
 struct PanelContentView: View {
+    @State private var showTokens = false
+    @State private var tokenRefresh = 0
+    @State private var showAdd = false
+    var runtime: AppRuntime? = nil
+    var onConnectFile: (String) -> Void = { _ in }
     let states: [String: ProviderState]
     let lastRefresh: Date?
     var isRefreshing: Bool = false
     var now: Date = .now
+    var discovery: AgentDiscovery?
+    var onAdd: () -> Void = {}
+    var onRescan: () -> Void = {}
     var onRefresh: () async -> Void = {}
     var onOpenSettings: (() -> Void)? = nil
     var onQuit: () -> Void = { NSApplication.shared.terminate(nil) }
@@ -69,23 +91,10 @@ struct PanelContentView: View {
         VStack(alignment: .leading, spacing: 12) {
             header
 
-            Divider()
-
-            if sortedProviders.isEmpty {
-                Text("No usage data yet")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .center)
-                    .padding(.vertical, 12)
+            if showAdd, let runtime {
+                AddAgentView(runtime: runtime, onConnectFile: onConnectFile, onDone: { showAdd = false })
             } else {
-                VStack(alignment: .leading, spacing: 12) {
-                    ForEach(Array(sortedProviders.enumerated()), id: \.element.id) { index, entry in
-                        if index > 0 {
-                            Divider()
-                        }
-                        ProviderSection(providerID: entry.id, state: entry.state, now: now)
-                    }
-                }
+                content
             }
 
             Divider()
@@ -97,6 +106,42 @@ struct PanelContentView: View {
         .background(Color(nsColor: .windowBackgroundColor))
     }
 
+    @ViewBuilder
+    private var content: some View {
+            Picker("View", selection: $showTokens) {
+                Text("Limits").tag(false)
+                Text("Activity").tag(true)
+            }
+            .labelsHidden()
+            .pickerStyle(.segmented)
+
+            if showTokens, let discovery {
+                if discovery.tokenIDs.isEmpty {
+                    Text("Use + to connect an agent with local activity.").font(.callout)
+                } else {
+                    TokenUsageView(refresh: tokenRefresh, now: now, discovery: discovery)
+                        .id(discovery)
+                }
+            } else if sortedProviders.isEmpty {
+                Text(discovery?.limitIDs.isEmpty == true ? "No limits enabled. Use + to manage agents." : "Checking limits…")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .center)
+                    .padding(.vertical, 12)
+            } else {
+                limits
+            }
+    }
+
+    private var limits: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            ForEach(Array(sortedProviders.enumerated()), id: \.element.id) { index, entry in
+                if index > 0 { Divider() }
+                ProviderSection(providerID: entry.id, state: entry.state, now: now)
+            }
+        }
+    }
+
     private var header: some View {
         HStack {
             Text("Gauge")
@@ -105,6 +150,22 @@ struct PanelContentView: View {
             Spacer()
 
             Button {
+                showAdd.toggle()
+                onAdd()
+            } label: {
+                Image(systemName: showAdd ? "xmark" : "plus")
+                    .font(.system(size: 13, weight: .medium))
+                    .frame(width: 18, height: 18)
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel("Add agent or harness")
+
+            Button {
+                onRescan()
+                if showTokens && !showAdd {
+                    tokenRefresh += 1
+                    return
+                }
                 Task {
                     await onRefresh()
                 }
@@ -121,7 +182,7 @@ struct PanelContentView: View {
 
     private var footer: some View {
         HStack(spacing: 4) {
-            Text(updatedLabel)
+            Text(showAdd ? "\(discovery?.detected.count ?? 0) agents found" : showTokens ? "Local activity · This Mac" : updatedLabel)
                 .font(.caption2)
                 .foregroundStyle(.tertiary)
 
@@ -151,6 +212,14 @@ struct PanelContentView: View {
 private enum PanelPreviewFixtures {
     static func normal(now: Date) -> [String: ProviderState] {
         [
+            "codex": .ok(ProviderUsage(
+                providerID: "codex",
+                groups: [BucketGroup(name: nil, buckets: [
+                    Bucket(id: "primary", label: "5 hours", remainingFraction: 0.72, resetsAt: now.addingTimeInterval(7200)),
+                    Bucket(id: "secondary", label: "Weekly", remainingFraction: 0.43, resetsAt: now.addingTimeInterval(259200)),
+                ])],
+                fetchedAt: now
+            )),
             "claude": .ok(ProviderUsage(
                 providerID: "claude",
                 groups: [

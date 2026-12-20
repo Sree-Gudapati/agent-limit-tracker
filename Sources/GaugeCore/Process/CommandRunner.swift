@@ -26,11 +26,29 @@ public struct ProcessRunner: CommandRunner {
     public init() {}
 
     public func run(executable: URL, arguments: [String], timeout: Duration) async throws -> String {
+        try await run(executable: executable, arguments: arguments, timeout: timeout, exchange: nil)
+    }
+
+    /// A short request for a line-oriented server that exits on stdin EOF.
+    struct Exchange: Sendable {
+        let request: String
+        let isReply: @Sendable (Data) -> Bool
+    }
+
+    func run(executable: URL, arguments: [String], timeout: Duration, exchange: Exchange?) async throws -> String {
         try Task.checkCancellation()
 
         let process = Process()
         process.executableURL = executable
         process.arguments = arguments
+        let input = exchange.map { _ in Pipe() }
+        if let input, let exchange {
+            // Queue the small handshake before launch, while the read end is open.
+            let bytes = Data(exchange.request.utf8)
+            precondition(bytes.count <= PIPE_BUF)
+            try input.fileHandleForWriting.write(contentsOf: bytes)
+            process.standardInput = input
+        }
 
         let stdoutPipe = Pipe()
         let stderrPipe = Pipe()
@@ -51,6 +69,10 @@ public struct ProcessRunner: CommandRunner {
                     buffer.close(handle: readableHandle)
                 } else {
                     buffer.append(chunk)
+                    if let exchange, buffer === stdoutBuffer, chunk.contains(10),
+                       buffer.takeData().split(separator: 10).contains(where: exchange.isReply) {
+                        try? input?.fileHandleForWriting.close()
+                    }
                 }
             }
         }

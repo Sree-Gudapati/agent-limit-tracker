@@ -36,6 +36,10 @@ public struct Bucket: Sendable, Identifiable, Codable, Equatable {
         resetsAt = try container.decodeIfPresent(Date.self, forKey: .resetsAt)
     }
 
+    public var remainingPercent: Int {
+        Int((remainingFraction * 100).rounded())
+    }
+
     public var severity: Severity {
         if remainingFraction > Severity.warningThreshold {
             return .normal

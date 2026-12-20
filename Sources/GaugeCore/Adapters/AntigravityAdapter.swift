@@ -77,7 +77,9 @@ public struct AntigravityAdapter: UsageAdapter {
         fractionalFormatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
 
         return envelope.command.data.groups.map { rawGroup in
-            let buckets = rawGroup.buckets.map { rawBucket in
+            // Show the session first while preserving other windows' relative order.
+            let ordered = rawGroup.buckets.sorted { $0.window == "5h" && $1.window != "5h" }
+            let buckets = ordered.map { rawBucket in
                 let label = Self.windowLabels[rawBucket.window] ?? rawBucket.window
                 let resetsAt = rawBucket.resetTime.flatMap {
                     formatter.date(from: $0) ?? fractionalFormatter.date(from: $0)

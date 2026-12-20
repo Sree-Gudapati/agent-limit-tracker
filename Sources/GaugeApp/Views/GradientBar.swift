@@ -53,7 +53,7 @@ struct GradientBar: View {
             )
         default:
             Rectangle()
-                .fill(Color.accentColor)
+                .fill(provider == "codex" ? Theme.codex : Color.accentColor)
         }
     }
 
@@ -61,6 +61,8 @@ struct GradientBar: View {
         switch provider {
         case "claude":
             Theme.claude.opacity(0.20)
+        case "codex":
+            Theme.codex.opacity(0.20)
         case "antigravity":
             Color.primary.opacity(0.12)
         default:
