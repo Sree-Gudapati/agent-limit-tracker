@@ -19,6 +19,7 @@ public final class UsageCoordinator: ObservableObject {
     private let sampleLog: SampleLog
     private let notifier: ThresholdNotifier
     private let deliver: @Sendable ([PendingNotification]) async -> Set<NotificationKey>
+    private let notificationPreferences: @Sendable () -> NotificationPreferences
     private let now: @Sendable () -> Date
     private var inFlightRefresh: Task<Void, Never>?
 
@@ -28,6 +29,7 @@ public final class UsageCoordinator: ObservableObject {
         sampleLog: SampleLog,
         notifier: ThresholdNotifier,
         deliver: @escaping @Sendable ([PendingNotification]) async -> Set<NotificationKey>,
+        notificationPreferences: @escaping @Sendable () -> NotificationPreferences = { .default },
         now: @escaping @Sendable () -> Date = Date.init
     ) {
         self.adapters = adapters
@@ -35,6 +37,7 @@ public final class UsageCoordinator: ObservableObject {
         self.sampleLog = sampleLog
         self.notifier = notifier
         self.deliver = deliver
+        self.notificationPreferences = notificationPreferences
         self.now = now
         self.states = cache.load().mapValues { usage in
             .failed(message: "Loading…", lastGood: usage)
@@ -136,7 +139,8 @@ public final class UsageCoordinator: ObservableObject {
             usage: okUsage,
             displayNames: displayNames,
             fired: fired,
-            now: timestamp
+            now: timestamp,
+            preferences: notificationPreferences()
         )
         if !pending.isEmpty {
             let deliveredKeys = await deliver(pending)

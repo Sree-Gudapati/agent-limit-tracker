@@ -10,6 +10,47 @@ enum DefaultsKey {
     static let agyBinaryOverride = "agyBinaryOverride"
     static let hasRequestedNotificationAuth = "hasRequestedNotificationAuth"
     static let launchAtLogin = "launchAtLogin"
+    static let notificationsEnabled = "notificationsEnabled"
+    static let warningNotificationsEnabled = "warningNotificationsEnabled"
+    static let criticalNotificationsEnabled = "criticalNotificationsEnabled"
+    static let warningThreshold = "warningThreshold"
+    static let criticalThreshold = "criticalThreshold"
+}
+
+enum NotificationPreferencesStore {
+    static func load(from defaults: UserDefaults = .standard) -> NotificationPreferences {
+        let isEnabled = defaults.object(forKey: DefaultsKey.notificationsEnabled) == nil
+            ? true
+            : defaults.bool(forKey: DefaultsKey.notificationsEnabled)
+        let warningEnabled = defaults.object(forKey: DefaultsKey.warningNotificationsEnabled) == nil
+            ? true
+            : defaults.bool(forKey: DefaultsKey.warningNotificationsEnabled)
+        let criticalEnabled = defaults.object(forKey: DefaultsKey.criticalNotificationsEnabled) == nil
+            ? true
+            : defaults.bool(forKey: DefaultsKey.criticalNotificationsEnabled)
+        let warningThreshold = defaults.object(forKey: DefaultsKey.warningThreshold) == nil
+            ? NotificationPreferences.defaultWarningThreshold
+            : defaults.double(forKey: DefaultsKey.warningThreshold)
+        let criticalThreshold = defaults.object(forKey: DefaultsKey.criticalThreshold) == nil
+            ? NotificationPreferences.defaultCriticalThreshold
+            : defaults.double(forKey: DefaultsKey.criticalThreshold)
+
+        return NotificationPreferences(
+            isEnabled: isEnabled,
+            warningEnabled: warningEnabled,
+            criticalEnabled: criticalEnabled,
+            warningThreshold: warningThreshold,
+            criticalThreshold: criticalThreshold
+        )
+    }
+
+    static func save(_ preferences: NotificationPreferences, to defaults: UserDefaults = .standard) {
+        defaults.set(preferences.isEnabled, forKey: DefaultsKey.notificationsEnabled)
+        defaults.set(preferences.warningEnabled, forKey: DefaultsKey.warningNotificationsEnabled)
+        defaults.set(preferences.criticalEnabled, forKey: DefaultsKey.criticalNotificationsEnabled)
+        defaults.set(preferences.warningThreshold, forKey: DefaultsKey.warningThreshold)
+        defaults.set(preferences.criticalThreshold, forKey: DefaultsKey.criticalThreshold)
+    }
 }
 
 @main
@@ -186,6 +227,7 @@ final class AppRuntime: ObservableObject {
         }
 
         LoginItemManager.sync(with: defaults)
+        NotificationManager.configureDelegate()
 
         let defaults = self.defaults
         Task {
@@ -244,6 +286,9 @@ final class AppRuntime: ObservableObject {
             notifier: notifier,
             deliver: { notifications in
                 await NotificationManager.deliver(notifications)
+            },
+            notificationPreferences: {
+                NotificationPreferencesStore.load()
             }
         )
     }
@@ -276,12 +321,38 @@ final class AppRuntime: ObservableObject {
     }
 }
 
-/// Requests authorization once and delivers immediate `UNNotificationRequest` items.
-/// Skips `UNUserNotificationCenter.current()` when running outside a bundled app
-/// (no `bundleIdentifier`), avoiding an Objective-C exception during `swift run`.
+/// Presents banners and sound even while Gauge's popover or Settings window is focused.
+private final class NotificationCenterDelegate: NSObject, UNUserNotificationCenterDelegate, Sendable {
+    func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        willPresent notification: UNNotification,
+        withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
+    ) {
+        completionHandler([.banner, .sound])
+    }
+}
+
+enum TestNotificationResult: Equatable, Sendable {
+    case sent
+    case denied
+    case notAuthorized
+    case unavailable
+    case failed(String)
+}
+
+/// Requests authorization once, presents foreground banners, and delivers immediate
+/// `UNNotificationRequest` items. Skips `UNUserNotificationCenter.current()` when running
+/// outside a bundled app (no `bundleIdentifier`), avoiding an Objective-C exception during `swift run`.
 enum NotificationManager {
+    private static let delegate = NotificationCenterDelegate()
+
     private static var isSupported: Bool {
         Bundle.main.bundleIdentifier != nil
+    }
+
+    static func configureDelegate() {
+        guard isSupported else { return }
+        UNUserNotificationCenter.current().delegate = delegate
     }
 
     static func authorizationStatus() async -> UNAuthorizationStatus? {
@@ -293,6 +364,12 @@ enum NotificationManager {
     static func requestAuthorizationIfNeeded(defaults: UserDefaults) async {
         guard isSupported else { return }
         guard !defaults.bool(forKey: DefaultsKey.hasRequestedNotificationAuth) else { return }
+        _ = await requestAuthorization(defaults: defaults)
+    }
+
+    @MainActor
+    static func requestAuthorization(defaults: UserDefaults = .standard) async -> UNAuthorizationStatus? {
+        guard isSupported else { return nil }
 
         do {
             _ = try await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])
@@ -300,6 +377,48 @@ enum NotificationManager {
         } catch {
             // Leave the flag false so a transient failure retries on the next launch.
         }
+        return await authorizationStatus()
+    }
+
+    static func sendTestNotification() async -> TestNotificationResult {
+        guard isSupported else { return .unavailable }
+
+        let center = UNUserNotificationCenter.current()
+        let settings = await center.notificationSettings()
+        switch settings.authorizationStatus {
+        case .authorized, .provisional, .ephemeral:
+            break
+        case .denied:
+            return .denied
+        case .notDetermined:
+            return .notAuthorized
+        @unknown default:
+            return .notAuthorized
+        }
+
+        let content = UNMutableNotificationContent()
+        content.title = "Gauge Test Notification"
+        content.body = "Notifications are working. You'll be alerted when usage gets low."
+        content.sound = .default
+
+        let request = UNNotificationRequest(
+            identifier: "gauge.test.\(UUID().uuidString)",
+            content: content,
+            trigger: nil
+        )
+        do {
+            try await center.add(request)
+            return .sent
+        } catch {
+            return .failed(error.localizedDescription)
+        }
+    }
+
+    static func openSystemSettings() {
+        guard let url = URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension") else {
+            return
+        }
+        NSWorkspace.shared.open(url)
     }
 
     static func deliver(_ notifications: [PendingNotification]) async -> Set<NotificationKey> {

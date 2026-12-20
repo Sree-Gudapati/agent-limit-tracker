@@ -184,3 +184,81 @@ private func tempDirectory() -> URL {
     let notifier = ThresholdNotifier(directory: directory)
     #expect(notifier.loadFired().isEmpty)
 }
+
+@Test func preferencesMasterToggleSuppressesAllNotifications() {
+    let now = Date()
+    let providerUsage = usage(buckets: [bucket(fraction: 0.05, resetsAt: now.addingTimeInterval(3600))])
+    let result = ThresholdNotifier.evaluate(
+        usage: ["claude": providerUsage],
+        displayNames: ["claude": "Claude Code"],
+        fired: [],
+        now: now,
+        preferences: NotificationPreferences(isEnabled: false)
+    )
+    #expect(result.isEmpty)
+}
+
+@Test func preferencesRespectWarningAndCriticalToggles() {
+    let now = Date()
+    let resetsAt = now.addingTimeInterval(3600)
+
+    let warningBucket = usage(buckets: [bucket(fraction: 0.20, resetsAt: resetsAt)])
+    let noWarnings = ThresholdNotifier.evaluate(
+        usage: ["claude": warningBucket],
+        displayNames: ["claude": "Claude Code"],
+        fired: [],
+        now: now,
+        preferences: NotificationPreferences(warningEnabled: false, criticalEnabled: true)
+    )
+    #expect(noWarnings.isEmpty)
+
+    let criticalBucket = usage(buckets: [bucket(fraction: 0.05, resetsAt: resetsAt)])
+    let stillFiresCritical = ThresholdNotifier.evaluate(
+        usage: ["claude": criticalBucket],
+        displayNames: ["claude": "Claude Code"],
+        fired: [],
+        now: now,
+        preferences: NotificationPreferences(warningEnabled: false, criticalEnabled: true)
+    )
+    #expect(stillFiresCritical.count == 1)
+    #expect(stillFiresCritical.first?.key.threshold == Severity.criticalThreshold)
+
+    let warningOnlyFallback = ThresholdNotifier.evaluate(
+        usage: ["claude": criticalBucket],
+        displayNames: ["claude": "Claude Code"],
+        fired: [],
+        now: now,
+        preferences: NotificationPreferences(warningEnabled: true, criticalEnabled: false)
+    )
+    #expect(warningOnlyFallback.count == 1)
+    #expect(warningOnlyFallback.first?.key.threshold == Severity.warningThreshold)
+}
+
+@Test func preferencesUseCustomThresholdsAndClampOrdering() {
+    let now = Date()
+    let resetsAt = now.addingTimeInterval(3600)
+    let custom = NotificationPreferences(warningThreshold: 0.40, criticalThreshold: 0.15)
+
+    let warningResult = ThresholdNotifier.evaluate(
+        usage: ["claude": usage(buckets: [bucket(fraction: 0.35, resetsAt: resetsAt)])],
+        displayNames: ["claude": "Claude Code"],
+        fired: [],
+        now: now,
+        preferences: custom
+    )
+    #expect(warningResult.count == 1)
+    #expect(warningResult.first?.key.threshold == 0.40)
+
+    let criticalResult = ThresholdNotifier.evaluate(
+        usage: ["claude": usage(buckets: [bucket(fraction: 0.12, resetsAt: resetsAt)])],
+        displayNames: ["claude": "Claude Code"],
+        fired: [],
+        now: now,
+        preferences: custom
+    )
+    #expect(criticalResult.count == 1)
+    #expect(criticalResult.first?.key.threshold == 0.15)
+
+    let inverted = NotificationPreferences(warningThreshold: 0.10, criticalThreshold: 0.50)
+    #expect(inverted.criticalThreshold < inverted.warningThreshold)
+}

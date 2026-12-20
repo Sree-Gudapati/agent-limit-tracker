@@ -51,6 +51,11 @@ struct PanelContentView: View {
     var onOpenSettings: (() -> Void)? = nil
     var onQuit: () -> Void = { NSApplication.shared.terminate(nil) }
 
+    @State private var isShowingSettings = false
+    @State private var isHoveringSettingsTrigger = false
+    @State private var isHoveringSettingsPopover = false
+    @State private var hideSettingsTask: Task<Void, Never>?
+
     private var sortedProviders: [(id: String, state: ProviderState)] {
         states.keys.sorted().compactMap { key in
             guard let state = states[key] else { return nil }
@@ -127,12 +132,30 @@ struct PanelContentView: View {
 
             Spacer()
 
-            Button("Settings") {
-                onOpenSettings?()
+            Button {
+                hideSettingsTask?.cancel()
+                isShowingSettings.toggle()
+            } label: {
+                HStack(spacing: 3) {
+                    Image(systemName: "gearshape")
+                        .font(.system(size: 10))
+                    Text("Settings")
+                }
             }
             .buttonStyle(.borderless)
             .font(.caption2)
-            .foregroundStyle(.secondary)
+            .foregroundStyle(isShowingSettings ? .primary : .secondary)
+            .onHover { hovering in
+                isHoveringSettingsTrigger = hovering
+                updateSettingsPopoverVisibility()
+            }
+            .popover(isPresented: $isShowingSettings, arrowEdge: .top) {
+                SettingsView()
+                    .onHover { hovering in
+                        isHoveringSettingsPopover = hovering
+                        updateSettingsPopoverVisibility()
+                    }
+            }
 
             Text("·")
                 .font(.caption2)
@@ -144,6 +167,27 @@ struct PanelContentView: View {
             .buttonStyle(.borderless)
             .font(.caption2)
             .foregroundStyle(.secondary)
+        }
+        .onDisappear {
+            hideSettingsTask?.cancel()
+            isHoveringSettingsTrigger = false
+            isHoveringSettingsPopover = false
+            isShowingSettings = false
+        }
+    }
+
+    private func updateSettingsPopoverVisibility() {
+        hideSettingsTask?.cancel()
+        if isHoveringSettingsTrigger || isHoveringSettingsPopover {
+            isShowingSettings = true
+        } else {
+            hideSettingsTask = Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(180))
+                guard !Task.isCancelled else { return }
+                if !isHoveringSettingsTrigger && !isHoveringSettingsPopover {
+                    isShowingSettings = false
+                }
+            }
         }
     }
 }
