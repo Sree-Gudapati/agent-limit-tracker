@@ -698,3 +698,45 @@ private func makeUsage(
     coordinator.replaceAdapters([])
     #expect(coordinator.states.isEmpty)
 }
+
+@MainActor
+@Test func coordinatorReadsLatestNotificationPreferencesOnEachRefresh() async throws {
+    let dir = try makeTempDirectory()
+    defer { try? FileManager.default.removeItem(at: dir) }
+
+    let now = Date(timeIntervalSince1970: 1_700_000_000)
+    let resetAt = now.addingTimeInterval(3600)
+    let prefsBox = LockedBox<NotificationPreferences>(NotificationPreferences(isEnabled: false))
+    let delivered = LockedBox<[PendingNotification]>([])
+
+    let coordinator = UsageCoordinator(
+        adapters: [
+            StubAdapter(providerID: "claude", displayName: "Claude Code") {
+                makeUsage(
+                    providerID: "claude",
+                    buckets: [Bucket(id: "session", label: "Session", remainingFraction: 0.30, resetsAt: resetAt)],
+                    fetchedAt: now
+                )
+            },
+        ],
+        cache: UsageCache(directory: dir),
+        sampleLog: SampleLog(directory: dir),
+        notifier: ThresholdNotifier(directory: dir),
+        deliver: { notifications in
+            delivered.mutate { $0.append(contentsOf: notifications) }
+            return Set(notifications.map(\.key))
+        },
+        notificationPreferences: { prefsBox.get() },
+        now: { now }
+    )
+
+    // Disabled -> nothing fires even when below custom threshold.
+    await coordinator.refresh()
+    #expect(delivered.get().isEmpty)
+
+    // Enable with 35% warning threshold -> fires on next refresh.
+    prefsBox.set(NotificationPreferences(isEnabled: true, warningThreshold: 0.35, criticalThreshold: 0.10))
+    await coordinator.refresh()
+    #expect(delivered.get().count == 1)
+    #expect(delivered.get().first?.key.threshold == 0.35)
+}

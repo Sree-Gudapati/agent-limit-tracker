@@ -1,6 +1,6 @@
 # Gauge
 
-Gauge is a native macOS menu bar app that displays remaining usage and reset times for **Claude Code**, **Antigravity**, and **Codex (ChatGPT)**. It checks each CLI every 5 minutes, on wake, and when reopening the panel after 60 seconds. Gauge keeps the last good snapshot if a check fails and sends macOS notifications when a bucket drops across the 25% or 10% thresholds.
+Gauge is a native macOS menu bar app that displays remaining usage and reset times for **Claude Code**, **Antigravity**, and **Codex (ChatGPT)**. It checks each CLI every 5 minutes, on wake, and when reopening the panel after 60 seconds. Gauge keeps the last good snapshot if a check fails and sends macOS notifications when a bucket crosses a configured threshold (25% and 10% by default).
 
 The percentage beside the robot is the lowest remaining quota across all available providers and windows. Click for reset times and token history. A dash means no live quota is available. Each logo grays out clockwise as its tightest quota is consumed. The menu bar uses the [robot-excited](https://pictogrammers.com/library/mdi/icon/robot-excited/) icon from Pictogrammers (Apache 2.0).
 
@@ -141,7 +141,7 @@ macOS apps launched via Finder or LaunchServices do not inherit your shell `PATH
 
 ## Settings & Persistence
 
-Settings includes General (launch at login and notification status) and Agents (discovery, toggles, CLI locations, and custom files).
+Hover over **Settings** in the dropdown for quick access to launch at login, notification permissions, alert thresholds and a test alert. Click **Settings** or press **⌘,** in the panel to open the full window. **General** shares the same controls and preferences. **Agents** manages discovery, toggles, CLI locations and custom files.
 
 ### `UserDefaults` (`com.gauge.app`)
 
@@ -151,6 +151,8 @@ Currently read/written by `GaugeApp.swift`:
 - `agyBinaryOverride` (`String`) — optional explicit path to the `agy` CLI binary (wired in `AppRuntime.makeResolver`).
 - `launchAtLogin` (`Bool`) — toggles `SMAppService.mainApp` registration via `LoginItemManager.sync(with:)` at launch, and is now editable via the toggle in `SettingsView`.
 - `hasRequestedNotificationAuth` (`Bool`) — tracks whether first-launch notification permission has been requested.
+- `notificationsEnabled`, `warningNotificationsEnabled`, `criticalNotificationsEnabled` (`Bool`) — control alert delivery alongside macOS notification permissions.
+- `warningThreshold`, `criticalThreshold` (`Double`) — remaining quota fractions for alerts, adjustable in five percentage point steps.
 
 Example override via `defaults`:
 
@@ -164,8 +166,7 @@ defaults write com.gauge.app agyBinaryOverride /path/to/agy
 The following planned settings are currently fixed in code (or system-managed) and do not yet have `UserDefaults` keys or `SettingsView` controls:
 
 - **Poll interval** — fixed at 300 seconds (`AppRuntime.pollInterval` in `Sources/GaugeApp/GaugeApp.swift`).
-- **Severity & notification thresholds** — fixed at `0.25` (warning) and `0.10` (critical) (`Severity` in `Sources/GaugeCore/Models/Bucket.swift`).
-- **Notifications on/off** — authorization is requested once on first launch; delivery is controlled via macOS System Settings (`UNUserNotificationCenter`).
+- **Display severity** — colors use `0.25` (warning) and `0.10` (critical) independently of alert preferences (`Severity` in `Sources/GaugeCore/Models/Bucket.swift`).
 
 ### Application Support files
 

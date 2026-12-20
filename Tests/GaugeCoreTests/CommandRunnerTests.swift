@@ -96,3 +96,15 @@ import Foundation
     }
     #expect(ContinuousClock.now - start < .seconds(3))
 }
+
+@Test func runsChildInIsolatedWorkingDirectory() async throws {
+    let out = try await ProcessRunner().run(
+        executable: URL(filePath: "/bin/sh"),
+        arguments: ["-c", "pwd"],
+        timeout: .seconds(5)
+    )
+    let reported = URL(filePath: out.trimmingCharacters(in: .whitespacesAndNewlines))
+        .resolvingSymlinksInPath()
+    let expected = ProcessRunner.defaultWorkingDirectory().resolvingSymlinksInPath()
+    #expect(reported.path == expected.path)
+}
