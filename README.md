@@ -4,6 +4,61 @@ Gauge is a native macOS menu bar app that displays remaining usage and reset tim
 
 The percentage beside the robot is the lowest remaining quota across all available providers and windows. Click for reset times and token history. A dash means no live quota is available. Each logo grays out clockwise as its tightest quota is consumed. The menu bar uses the [robot-excited](https://pictogrammers.com/library/mdi/icon/robot-excited/) icon from Pictogrammers (Apache 2.0).
 
+[Install](#install-no-xcode-required) · [Build this branch](#building--running) · [Agent setup](#add-or-manage-agents) · [Custom JSON](#connecting-a-custom-harness) · [Settings](#settings--persistence)
+
+## Feature tour
+
+The screenshots below pair Gauge’s macOS views using sample data. To try the features on `feature/unified-settings` before release, [build the app from source](#app-bundle-recommended-for-development).
+
+### Which limit will I hit first?
+
+![Dark mode: the menu bar shows 43%, matching the lowest remaining quota in Limits. Activity shows a seven-day chart grouped by tool.](docs/screenshots/overview.png)
+
+Here, **Codex has 72% left in its five-hour window and 43% left for the week**. That weekly limit puts **43%** beside the robot. Open **Limits** to see when each window resets. The colored portion of each logo shows how much of that provider’s tightest quota remains.
+
+Gauge reads [Codex limits](#codex-chatgpt) through its local app server without starting a model turn. Claude Code and Antigravity use their own CLI usage commands.
+
+### Where did the tokens go?
+
+![Light mode: the same week grouped by provider, alongside the OpenCode filter and its three busiest models.](docs/screenshots/activity.png)
+
+The same **599,000 tokens** appear in two views. **Harness** groups them by the tool you used. **Provider** groups them by where the requests went. In this example, OpenCode recorded 276,000 tokens across GPT, Claude and Gemini models. Switching views counts each of those records once.
+
+- Click a row to see its three busiest models. Click a bar to inspect one day.
+- Compare input, output and reasoning. Turn on **Include cache** to add reported cache reads and writes.
+- Use [Activity](#activity) to understand local traffic. A provider label alone can’t tell you which subscription or API key paid for a request.
+
+### Connect a tool
+
+![The Add page shows four automatic integrations and four shortcuts. The Agents pane shows detected tools, capabilities and tracking switches.](docs/screenshots/agents.png)
+
+Click **+** to check what Gauge found. Claude Code, Codex and Antigravity support limits and activity. OpenCode supplies local activity by provider and model. **Settings → Agents** lets you scan again, change executable paths or stop tracking individual tools.
+
+**26 recognized names, four automatic integrations.** Copilot CLI, Muse Code, Cursor CLI and Grok Build have shortcuts. The other 18 names work through **Add custom agent or harness…**. All 22 additional tools need a usage file.
+
+<details>
+<summary>See all 26 names and bundled logos</summary>
+
+![Catalog reference: the four built-in tools, four shortcuts and 18 additional recognized agents.](docs/screenshots/catalog.png)
+
+</details>
+
+### Bring your own CLI or harness
+
+![Gauge recognizes “gemni” as Gemini CLI and fills in the setup prompt and JSON path. The icon editor offers optional background removal.](docs/screenshots/custom.png)
+
+Enter a name to enable **Copy prompt**. Gauge recognizes aliases and minor typos offline. Here, `gemni` selects Gemini CLI’s logo, `gemini` command and `~/.gauge/gemini-activity.json` path while keeping the typed display name.
+
+Paste the prompt into your tool to ask it to build a local exporter, or use **Browse…** to select an [existing JSON file](#connecting-a-custom-harness). The exporter keeps the file current; Gauge reads it on refresh. Click the icon to preview a custom image and optionally remove its background on-device with Apple Vision.
+
+### Adjust alerts without leaving the menu bar
+
+![Quick settings and the General pane share launch at login, notification status, alert switches, threshold controls and a test alert button.](docs/screenshots/settings.png)
+
+**Hover over Settings** for quick controls. **Click Settings** or press **⌘,** in the panel to open the full window. Both views share the same preferences. Adjust warning and critical levels in five-point steps, disable either alert independently, or send a test alert to check macOS notification delivery. Switch to **Agents** to manage tracking.
+
+## Setup and reference
+
 ### Add or manage agents
 
 Click **+** next to Refresh. The dropdown switches to an **Add an agent** page (click **Back** or **×** to return). Like Omarchy's agents panel, it lists every supported agent in one place, and you don't need to open a separate window.
