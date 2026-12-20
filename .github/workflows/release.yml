@@ -17,17 +17,29 @@ jobs:
   build-and-release:
     runs-on: macos-15
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Resolve release tag
+      - name: Resolve and validate release tag
         id: tag
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          DISPATCH_TAG: ${{ inputs.tag }}
+          PUSH_TAG: ${{ github.ref_name }}
         run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            echo "name=${{ inputs.tag }}" >> "$GITHUB_OUTPUT"
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            TAG="$DISPATCH_TAG"
           else
-            echo "name=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+            TAG="$PUSH_TAG"
           fi
+          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Tag '$TAG' does not match required format vX.Y.Z" >&2
+            exit 1
+          fi
+          echo "name=$TAG" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout release tag
+        uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ steps.tag.outputs.name }}
+          persist-credentials: false
 
       - name: Select Xcode
         run: sudo xcode-select -s /Applications/Xcode_16.app/Contents/Developer || true
@@ -42,10 +54,12 @@ jobs:
         run: bash Scripts/bundle.sh
 
       - name: Stamp version into Info.plist
+        env:
+          TAG: ${{ steps.tag.outputs.name }}
+          RUN_NUMBER: ${{ github.run_number }}
         run: |
-          VERSION="${{ steps.tag.outputs.name }}"
-          /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${VERSION#v}" Gauge.app/Contents/Info.plist
-          /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${{ github.run_number }}" Gauge.app/Contents/Info.plist
+          /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${TAG#v}" Gauge.app/Contents/Info.plist
+          /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $RUN_NUMBER" Gauge.app/Contents/Info.plist
           codesign --force --deep --sign - Gauge.app
 
       - name: Zip app bundle
@@ -54,9 +68,10 @@ jobs:
       - name: Create GitHub Release
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.tag.outputs.name }}
         run: |
-          TAG="${{ steps.tag.outputs.name }}"
           gh release create "$TAG" Gauge.app.zip \
+            --verify-tag \
             --title "Gauge $TAG" \
             --generate-notes \
             --notes "Download \`Gauge.app.zip\`, unzip, and move \`Gauge.app\` to Applications. First launch: right-click (or Control-click) the app and choose **Open** once, since this build is ad-hoc signed rather than notarized — macOS Gatekeeper will otherwise refuse to open it. Requires macOS 14+ and the \`claude\` and/or \`agy\` CLI installed to show live data."
