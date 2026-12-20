@@ -2,15 +2,24 @@
 
 Gauge is a native macOS menu bar app that displays remaining AI usage quota and window reset times for **Claude Code** and **Antigravity** at a glance, without consuming tokens or API billing. It invokes each tool's built-in local quota command in the background every 5 minutes (and refreshes on system wake or when reopening the panel after 60 seconds), degrades cleanly when a provider fails while keeping the last good snapshot for reference, and sends macOS notifications when a bucket drops across the 25% or 10% thresholds.
 
+## Install (no Xcode required)
+
+1. Download the latest `Gauge.app.zip` from [Releases](../../releases/latest).
+2. Unzip it and drag `Gauge.app` into `/Applications` (or run it from anywhere).
+3. **First launch only:** right-click (or Control-click) `Gauge.app` and choose **Open**, then confirm in the dialog. This build is ad-hoc signed rather than notarized (no paid Apple Developer account), so a plain double-click gets blocked by Gatekeeper the first time — this one-time step tells macOS you trust it. Every launch after that works normally.
+4. Click the new menu bar icon. Install the [`claude`](https://docs.claude.com/en/docs/claude-code) and/or [`agy`](https://antigravity.google/) CLI if you haven't already — Gauge reads their local quota commands, it doesn't talk to either service directly.
+
+That's it — no Swift toolchain, no building from source, no Xcode project to open.
+
 ## Requirements
 
 - macOS 14.0+
-- Swift 6 toolchain (no third-party dependencies)
-- Installed `claude` and/or `agy` CLI binaries
+- Installed `claude` and/or `agy` CLI binaries (a provider with no CLI installed just shows an error row; the app still runs)
+- Swift 6 toolchain — **only if building from source** (see below); not needed to run a downloaded release
 
 ## Building & Running
 
-### App bundle (recommended)
+### App bundle (recommended for development)
 
 Build, assemble, and ad-hoc sign `Gauge.app` in the repository root:
 
@@ -20,6 +29,15 @@ open ./Gauge.app
 ```
 
 Running the bundled `.app` via `open` gives Gauge a proper `CFBundleIdentifier` (`com.gauge.app`) and `LSUIElement = true` (menu bar only, no Dock icon), which are required for `UNUserNotificationCenter` and `SMAppService` login-item support.
+
+### Cutting a release
+
+Pushing a tag matching `v*.*.*` (e.g. `v1.0.0`) triggers [`.github/workflows/release.yml`](.github/workflows/release.yml): it runs the test suite, builds and ad-hoc signs `Gauge.app`, zips it, and publishes it as a GitHub Release with `Gauge.app.zip` attached — the exact file the Install section above points at.
+
+```bash
+git tag v1.0.0
+git push origin v1.0.0
+```
 
 ### Development build & tests
 

@@ -1,0 +1,62 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag to build and publish (e.g. v1.0.0)"
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: macos-15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Resolve release tag
+        id: tag
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "name=${{ inputs.tag }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "name=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Select Xcode
+        run: sudo xcode-select -s /Applications/Xcode_16.app/Contents/Developer || true
+
+      - name: Swift toolchain version
+        run: swift --version
+
+      - name: Run tests
+        run: swift test
+
+      - name: Build, bundle, and sign
+        run: bash Scripts/bundle.sh
+
+      - name: Stamp version into Info.plist
+        run: |
+          VERSION="${{ steps.tag.outputs.name }}"
+          /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${VERSION#v}" Gauge.app/Contents/Info.plist
+          /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${{ github.run_number }}" Gauge.app/Contents/Info.plist
+          codesign --force --deep --sign - Gauge.app
+
+      - name: Zip app bundle
+        run: ditto -c -k --keepParent Gauge.app Gauge.app.zip
+
+      - name: Create GitHub Release
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ steps.tag.outputs.name }}"
+          gh release create "$TAG" Gauge.app.zip \
+            --title "Gauge $TAG" \
+            --generate-notes \
+            --notes "Download \`Gauge.app.zip\`, unzip, and move \`Gauge.app\` to Applications. First launch: right-click (or Control-click) the app and choose **Open** once, since this build is ad-hoc signed rather than notarized — macOS Gatekeeper will otherwise refuse to open it. Requires macOS 14+ and the \`claude\` and/or \`agy\` CLI installed to show live data."
