@@ -73,10 +73,7 @@ struct PanelContentView: View {
     var onOpenSettings: (() -> Void)? = nil
     var onQuit: () -> Void = { NSApplication.shared.terminate(nil) }
 
-    @State private var isShowingSettings = false
-    @State private var isHoveringSettingsTrigger = false
-    @State private var isHoveringSettingsPopover = false
-    @State private var hideSettingsTask: Task<Void, Never>?
+    @State private var quickSettings = QuickSettingsAnchor()
 
     private var sortedProviders: [(id: String, state: ProviderState)] {
         states.keys.sorted().compactMap { key in
@@ -194,10 +191,7 @@ struct PanelContentView: View {
             Spacer()
 
             Button {
-                hideSettingsTask?.cancel()
-                isHoveringSettingsTrigger = false
-                isHoveringSettingsPopover = false
-                isShowingSettings = false
+                quickSettings.dismiss()
                 onOpenSettings?()
             } label: {
                 HStack(spacing: 3) {
@@ -205,23 +199,18 @@ struct PanelContentView: View {
                         .font(.system(size: 10))
                     Text("Settings")
                 }
+                .padding(.horizontal, 3)
+                .padding(.vertical, 4)
+                .contentShape(Rectangle())
             }
             .buttonStyle(.borderless)
             .font(.caption2)
-            .foregroundStyle(isShowingSettings ? .primary : .secondary)
+            .foregroundStyle(.secondary)
             .keyboardShortcut(",", modifiers: .command)
             .accessibilityHint("Open the full settings window")
-            .onHover { hovering in
-                isHoveringSettingsTrigger = hovering
-                updateSettingsPopoverVisibility()
-            }
-            .popover(isPresented: $isShowingSettings, arrowEdge: .top) {
+            .background {
                 if let runtime {
-                    GeneralSettingsView(settings: runtime.generalSettings, compact: true)
-                        .onHover { hovering in
-                            isHoveringSettingsPopover = hovering
-                            updateSettingsPopoverVisibility()
-                        }
+                    QuickSettingsHost(anchor: quickSettings, settings: runtime.generalSettings)
                 }
             }
 
@@ -236,27 +225,82 @@ struct PanelContentView: View {
             .font(.caption2)
             .foregroundStyle(.secondary)
         }
-        .onDisappear {
-            hideSettingsTask?.cancel()
-            isHoveringSettingsTrigger = false
-            isHoveringSettingsPopover = false
-            isShowingSettings = false
+        .onDisappear { quickSettings.dismiss() }
+    }
+}
+
+private struct QuickSettingsHost: NSViewRepresentable {
+    let anchor: QuickSettingsAnchor
+    let settings: GeneralSettings
+
+    func makeNSView(context: Context) -> QuickSettingsAnchor { anchor }
+    func updateNSView(_ view: QuickSettingsAnchor, context: Context) { view.settings = settings }
+    static func dismantleNSView(_ view: QuickSettingsAnchor, coordinator: ()) { view.dismiss() }
+}
+
+/// An application-defined popover leaves the underlying Settings button clickable
+/// even when the pointer has already lingered long enough to show quick settings.
+private final class QuickSettingsAnchor: NSView {
+    weak var settings: GeneralSettings?
+    private let popover = NSPopover()
+    private var pending: Task<Void, Never>?
+    private var pointerArea: NSTrackingArea?
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let pointerArea { removeTrackingArea(pointerArea) }
+        let area = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+                                  owner: self, userInfo: nil)
+        addTrackingArea(area)
+        pointerArea = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        guard !popover.isShown, NSEvent.pressedMouseButtons == 0 else { return }
+        pending?.cancel()
+        pending = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(300))
+            guard !Task.isCancelled, let self, let settings, window?.isVisible == true,
+                  containsPointer, NSEvent.pressedMouseButtons == 0 else { return }
+            popover.behavior = .applicationDefined
+            popover.animates = false
+            popover.contentViewController = NSHostingController(
+                rootView: GeneralSettingsView(settings: settings, compact: true)
+            )
+            popover.show(relativeTo: bounds, of: self, preferredEdge: .minY)
+            // Crossing the window boundary can lose exit events. Check both
+            // surfaces while visible and allow time to cross the arrow gap.
+            var lastInside = ContinuousClock.now
+            while !Task.isCancelled, popover.isShown {
+                guard window?.isVisible == true else { break }
+                let panel = popover.contentViewController?.view.window
+                if containsPointer || panel?.frame.insetBy(dx: -4, dy: -4).contains(NSEvent.mouseLocation) == true {
+                    lastInside = .now
+                } else if lastInside.duration(to: .now) >= .milliseconds(250) {
+                    break
+                }
+                try? await Task.sleep(for: .milliseconds(50))
+            }
+            if !Task.isCancelled { dismiss() }
         }
     }
 
-    private func updateSettingsPopoverVisibility() {
-        hideSettingsTask?.cancel()
-        if isHoveringSettingsTrigger || isHoveringSettingsPopover {
-            isShowingSettings = true
-        } else {
-            hideSettingsTask = Task { @MainActor in
-                try? await Task.sleep(for: .milliseconds(180))
-                guard !Task.isCancelled else { return }
-                if !isHoveringSettingsTrigger && !isHoveringSettingsPopover {
-                    isShowingSettings = false
-                }
-            }
-        }
+    override func mouseExited(with event: NSEvent) {
+        if !popover.isShown { pending?.cancel() }
+    }
+
+    private var containsPointer: Bool {
+        guard let window else { return false }
+        return bounds.contains(convert(window.mouseLocationOutsideOfEventStream, from: nil))
+    }
+
+    func dismiss() {
+        pending?.cancel()
+        pending = nil
+        popover.close()
+        popover.contentViewController = nil
     }
 }
 
